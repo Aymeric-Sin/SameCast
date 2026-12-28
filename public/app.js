@@ -757,7 +757,7 @@ function paint() {
   const few = tiles.length < 2;
   icon($('bView'), focus ? 'grid' : 'focus', focus ? 'All the same size (G)' : 'One large, the rest beside it (1 to 9)');
   $('bView').hidden = $('bLine').hidden = few; $('bSide').hidden = few || !focus;
-  $('bChat').setAttribute('aria-pressed', opt.chat); $('bChat').querySelector('.badge')?.remove();
+  $('bChat').querySelector('.badge')?.remove();
   if (unread && !opt.chat) { const n = document.createElement('span'); n.className = 'badge'; n.textContent = unread; $('bChat').append(n); }
   $('bHost').querySelector('.t').textContent = net ? 'Session' : 'Watch together'; $('bHost').setAttribute('aria-pressed', !!net);
   document.body.classList.toggle('guest', guest()); document.body.classList.toggle('tw', tiles.some(t => t.kind.startsWith('tw'))); document.body.classList.toggle('home', !tiles.length);
@@ -800,8 +800,12 @@ function roomFor(t) {
   el.append(c); return el;
 }
 function chat() {
-  $('chat').hidden = !opt.chat;
-  if (!opt.chat) { for (const el of rooms.values()) el.remove(); return rooms.clear(); }
+  const show = on => { $('chat').hidden = !on; $('bChat').setAttribute('aria-pressed', on); };
+  if (!opt.chat) {
+    show(false);
+    for (const el of rooms.values()) el.remove();
+    return rooms.clear();
+  }
   const all = [...(net ? [SES] : []), ...tiles.filter(room)], big = focus || tiles[0];
   for (const t of beside) if (!all.includes(t)) beside.delete(t);
   if (big !== tabFor && tab !== SES && all.includes(big)) { tabFor = big; if (!opt.split) tab = big; }
@@ -810,7 +814,7 @@ function chat() {
   if (opt.split && tab && !beside.has(tab)) tab = [...beside].pop();
   const shown = all.filter(onScreen), split = opt.split && all.length > 1;
   for (const [t, el] of rooms) if (!all.includes(t)) { el.remove(); rooms.delete(t); }
-  $('chat').hidden = !tab;
+  show(!!tab);
   $('chat').classList.toggle('split', split); $('chat').classList.toggle('two', split && shown.length > 2);
   $('cSplit').hidden = all.length < 2; $('cSplit').setAttribute('aria-pressed', split);
   const row = $('tabs'), at = row.scrollLeft;
@@ -1640,7 +1644,7 @@ const act = {
     toast(n > 1 ? `Removed all ${n} streams.` : 'Removed the stream.', 'Undo', () => { if (!guest() && !tiles.length) load(was); });
   },
   who: () => { $('who').showModal(); who(); },
-  chat: () => { opt.chat = !opt.chat; changed(); if (opt.chat && $('chat').hidden) toast('Chat shows for Twitch, Kick and live YouTube streams once they are playing.'); },
+  chat: () => { opt.chat = $('chat').hidden; changed(); if (opt.chat && $('chat').hidden) toast('Chat opens once a Twitch or live YouTube stream is playing.'); },
   full: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {})
 };
 $('bView').onclick = () => focus ? act.grid() : act.focus(); $('bSide').onclick = act.side; $('bMute').onclick = act.mute;
