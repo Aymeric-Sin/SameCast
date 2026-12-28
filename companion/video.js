@@ -4,15 +4,20 @@ globalThis.samecastVideo ||= (tell, own) => {
   const still = /(^|\.)netflix\.com$/.test(location.hostname), wired = new WeakSet();
   // The main video is large, long and has sound. Ads, previews and backgrounds are short, looped, muted or sit in a box named after what they are
   const ADS = /(^|[^a-z])(ads?|adbox|advert\w*|sponsor\w*|promo\w*|pre-?roll|mid-?roll|banner|teaser|preview|thumb\w*)([^a-z]|$)/i;
-  const named = v => { for (let e = v, i = 0; e && e !== document.body && i < 5; e = e.parentElement, i++) if (ADS.test(`${e.id} ${typeof e.className === 'string' ? e.className : ''}`)) return true; return false; };
+  const named = (v, pattern = ADS) => { for (let e = v, i = 0; e && e !== document.body && i < 5; e = e.parentElement, i++) if (pattern.test(`${e.id} ${typeof e.className === 'string' ? e.className : ''}`)) return true; return false; };
+  const AD_ONLY = /(^|[^a-z])(ads?|adbox|advert[a-z]*|sponsor[a-z]*|pre-?roll|mid-?roll|banner)([^a-z]|$)/i;
+  const PREVIEW = /(^|[^a-z])(teaser|preview|thumb[a-z]*|poster|background|avatar)([^a-z]|$)/i;
   function score(v) {
-    const r = v.getBoundingClientRect(), d = v.duration, live = d === Infinity; if (v.readyState < 1 || r.width < 120 || r.height < 70) return 0;
+    const r = v.getBoundingClientRect(), d = v.duration, live = d === Infinity, style = getComputedStyle(v);
+    if (v.readyState < 1 || r.width < 120 || r.height < 70 || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return 0;
+    if (named(v, PREVIEW) && (v.loop || (v.muted && v.autoplay && !v.controls))) return 0;
     return r.width * r.height * (v.paused ? 1 : 1.5) * (live ? 2 : d >= 600 ? 4 : d >= 180 ? 2 : d < 65 ? .2 : 1) * (v.loop ? .1 : 1) * (v.muted && v.autoplay && !v.controls ? .5 : 1) * (named(v) ? .15 : 1);
   }
   let page = '', longest = 0;
   // Many players show ads in the same video element. Then its length drops for a while
   const isAd = v => {
     if (page !== location.pathname) { page = location.pathname; longest = 0; }
+    if (named(v, AD_ONLY)) return true;
     if (Number.isFinite(v.duration)) longest = Math.max(longest, v.duration);
     return Number.isFinite(v.duration) && longest >= 180 && v.duration < 180 && v.duration < longest * .5;
   };
@@ -29,7 +34,7 @@ globalThis.samecastVideo ||= (tell, own) => {
     return true;
   }
   const act = m => {
-    const [v] = best(), x = m.x; if (!v || !m) return;
+    const [v] = best(); if (!v || !m) return; const x = m.x;
     if (isAd(v) && /^(seek|rate|live)$/.test(m.k)) return;  // ads play as they are
     if (m.k === 'play') v.play().catch(() => {});
     else if (m.k === 'pause') v.pause();

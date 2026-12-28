@@ -42,9 +42,9 @@ chrome.runtime.onMessage.addListener((m, from) => {
 
 async function relay(tab, from, s) {
   const now = Date.now(), f = frames.get(tab);
-  if (inside.get(tab)?.size) { inside.delete(tab); flag(tab, 'on', 'Connected to Samecast'); }
-  if (f && f.id !== from.frameId && now - f.at < 1500 && s.size < f.size * 1.2) return;
-  frames.set(tab, { id: from.frameId, at: now, size: s.size, main: s.live || s.d >= 65 });
+  if (f && f.id !== from.frameId && now - f.at < 1500 && (s.ad && f.main || s.size < f.size * 1.2)) return;
+  if (inside.get(tab)?.size && !s.ad) { inside.delete(tab); flag(tab, 'on', 'Connected to Samecast'); }
+  frames.set(tab, { id: from.frameId, at: now, size: s.size, main: !s.ad && (s.live || s.d >= 65) });
   const l = (await get()).links[tab];
   if (!l) return chrome.tabs.sendMessage(tab, { k: 'stop' }).catch(() => {});
   toPage(l.page, { k: 'state', id: l.id, s, url: from.tab.url || '', title: from.tab.title || '' });
