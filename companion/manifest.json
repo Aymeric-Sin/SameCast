@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Samecast companion",
-  "version": "2.0",
+  "version": "2.2",
   "description": "For Samecast: volume up to 300%, lining streams up by sound, and keeping players and streaming sites in time with your friends.",
   "content_scripts": [
     {
@@ -43,7 +43,8 @@
   "permissions": [
     "scripting",
     "storage",
-    "activeTab"
+    "activeTab",
+    "contextMenus"
   ],
   "optional_host_permissions": [
     "https://*/*"
@@ -56,5 +57,8 @@
   },
   "action": {
     "default_title": "Connect this page to Samecast"
-  }
+  },
+  "host_permissions": [
+    "https://samecast.pages.dev/*"
+  ]
 }
