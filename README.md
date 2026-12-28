@@ -1,6 +1,6 @@
 # Samecast
 
-Watch several YouTube and Twitch streams at once, alone or with other people.
+Watch several streams and videos at once, alone or with other people.
 
 **https://samecast.pages.dev**
 
@@ -19,6 +19,18 @@ Watch several YouTube and Twitch streams at once, alone or with other people.
 - Up to four chats side by side
 - Shows which of your channels are live
 
+## What it plays
+
+| Source | Pause and move together | Needs the extension |
+| --- | --- | --- |
+| YouTube, Twitch | Yes | No |
+| Video and sound files from your device | Yes, each person picks their own copy | No |
+| Links to files (`.mp4`, `.webm`, `.mp3`, `.m3u8`) | Yes, if their server allows other sites | No |
+| Kick, Bilibili, Vimeo, Dailymotion | Yes. Lives only pause and resume | Yes, otherwise they only play |
+| Streaming sites, like Crunchyroll | Yes, in their own window with each person's own account | Yes |
+
+For other links, the session server looks for a video that the page itself offers. If there is none, the page opens in its own window.
+
 ## How it works
 
 Plain HTML, CSS and JavaScript. No framework, no build step.
@@ -27,6 +39,7 @@ Plain HTML, CSS and JavaScript. No framework, no build step.
 - **Twitch:** Twitch pauses players that are covered or scaled with a transform. Controls sit above the picture, and small players use `zoom`. Rewinding switches to the recording of the current broadcast.
 - **Sync:** guests estimate the offset between their clock and the host's, then change playback speed (YouTube) or jump (Twitch recordings). Chat messages carry the time they were sent, so the order does not depend on anyone's connection.
 - **Sessions:** a Cloudflare Worker with Durable Objects passes messages between people. It stores nothing.
+- **Streaming sites:** the extension finds the main video of a page by its size, length and sound. During an ad for the host, the others wait. Ads are not skipped.
 - **Matching by sound:** a browser extension reduces each stream to 32 pitch bands. Streams are compared at every offset up to 45 seconds.
 
 ## Run it
@@ -62,6 +75,7 @@ docs/        screenshots
 
 - Twitch channels that do not publish recordings cannot be rewound.
 - YouTube does not let websites choose the exact quality.
+- Netflix only pauses and resumes, since moving its video from outside breaks it.
 - If `rooms` is left empty, sessions connect browsers directly, so participants could see each other's IP address. The live site uses a session server, so this does not apply there.
 
 Font: [Onest](https://fonts.google.com/specimen/Onest), SIL Open Font License.
