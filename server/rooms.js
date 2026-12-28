@@ -6,11 +6,11 @@ const SOCKETS = 60, SAME_IP = 12, HOST_SILENT = 8000;
 const LIMIT = { host: { size: 150000, burst: 400, rate: 150 }, guest: { size: 4000, burst: 60, rate: 15 } };  // size in characters, rate in messages per second
 
 const visits = new Map();
-function tooMany(ip) {
+function tooMany(ip, max = 300) {
   const now = Date.now(), v = visits.get(ip);
   if (visits.size > 5000) visits.clear();
   if (!v || now - v.from > 60000) { visits.set(ip, { from: now, n: 1 }); return false; }
-  return ++v.n > 300;
+  return ++v.n > max;
 }
 
 // A home connection keeps the first half of its IPv6 address while the rest changes
@@ -20,13 +20,58 @@ function network(ip) {
   return (b ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a).slice(0, 4).map(x => x.replace(/^0+(?=.)/, '')).join(':');
 }
 
+// Looks at a public page for the video it offers for sharing: a file, or a player other sites may show.
+// Returns only those addresses and the title, never the page itself
+const allowed = u => u.protocol === 'https:' && !u.port && !u.username && /^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/i.test(u.hostname) && !/\.(local|internal|localhost|test|workers\.dev)$/i.test(u.hostname);
+async function find(address) {
+  let u = new URL(address), res;
+  for (let hop = 0; ; hop++) {
+    if (!allowed(u) || hop > 5) throw new Error('address');
+    res = await fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(6000), headers: { Accept: 'text/html,video/*;q=0.9', 'User-Agent': 'Mozilla/5.0 (compatible; Samecast link preview)' } });
+    if (res.status < 300 || res.status > 399 || !res.headers.get('Location')) break;
+    u = new URL(res.headers.get('Location'), u);
+  }
+  const type = res.headers.get('Content-Type') || '', files = new Set(), players = new Set(), tags = new Set(), frames = new Set(); let title = '', name = '', json = '';
+  const csp = /frame-ancestors([^;]*)/i.exec(res.headers.get('Content-Security-Policy') || '');
+  const shown = res.ok && !res.headers.get('X-Frame-Options') && (!csp || /\s(\*|https:)(\s|$)/.test(csp[1]));
+  const AD = /doubleclick|googlesyndication|googletagmanager|adservice|adnxs|adform|taboola|outbrain|amazon-adsystem|criteo|(^|[^a-z])(ads?|advert\w*|vast|pre-?roll|banner|sponsor\w*)([^a-z]|$)/i;
+  const small = e => ['width', 'height'].some(k => { const n = parseInt(e.getAttribute(k), 10); return n < 200 && !/%/.test(e.getAttribute(k)); }) || /display:\s*none/i.test(e.getAttribute('style') || '');
+  const keep = (to, x) => { try { const a = new URL(String(x).replace(/&amp;/g, '&'), u); if (allowed(a) && !AD.test(a.href) && a.href.length < 1500 && to.size < 8) to.add(a.href); } catch {} };
+  const either = x => /\.(mp4|webm|m3u8|mov|m4v|mp3)(\?|$)/i.test(x) ? keep(files, x) : keep(players, x);
+  if (/^(video|audio)\/|mpegurl/i.test(type)) keep(files, u.href);
+  else if (res.ok && /html/i.test(type)) {
+    let size = 0;
+    const part = new TransformStream({ transform(c, t) { size += c.byteLength; if (size > 1500000) t.terminate(); else t.enqueue(c); } });
+    await new HTMLRewriter()
+      .on('meta', { element(e) {
+        const k = (e.getAttribute('property') || e.getAttribute('name') || '').toLowerCase(), v = e.getAttribute('content') || '';
+        if (k === 'og:title') title = v; else if (v && /^(og:video(:url|:secure_url)?|twitter:player(:stream)?)$/.test(k)) either(v);
+      } })
+      .on('title', { text(t) { if (name.length < 300) name += t.text; } })
+      .on('video[src]:not([loop]), video:not([loop]) source[src], audio[src]', { element(e) { keep(tags, e.getAttribute('src')); } })
+      .on('iframe[src]', { element(e) { if (!small(e)) keep(frames, e.getAttribute('src')); } })
+      .on('script[type="application/ld+json"]', { text(t) { if (json.length < 200000) json += t.text; } })
+      .transform(new Response(res.body.pipeThrough(part))).arrayBuffer().catch(() => {});
+    for (const m of json.matchAll(/"(contentUrl|embedUrl)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) { try { either(JSON.parse(`"${m[2]}"`)); } catch {} }
+  }
+  for (const x of tags) files.add(x);  // what the page names as its video comes before what merely appears in it
+  return { title: (title || name).trim().slice(0, 200), files: [...files], players: [...players], frames: [...frames], shown };
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), code = /^\/r\/([a-z0-9]{12})$/.exec(url.pathname)?.[1];
+    const site = req.headers.get('Origin'), known = env.SITES.split(',').map(s => s.trim()).includes(site), ip = req.headers.get('CF-Connecting-IP') || '';
+    if (url.pathname === '/find') {
+      if (!known) return new Response('Not allowed from this site', { status: 403 });
+      const headers = { 'Access-Control-Allow-Origin': site, Vary: 'Origin' };
+      if (tooMany('find ' + ip, 30)) return new Response('Too many', { status: 429, headers });
+      try { return Response.json(await find(url.searchParams.get('url')), { headers }); } catch { return Response.json({ title: '', files: [], players: [], shown: null }, { headers }); }
+    }
     if (!code) return new Response('Samecast rooms', { status: url.pathname === '/' ? 200 : 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
-    if (!env.SITES.split(',').map(s => s.trim()).includes(req.headers.get('Origin'))) return new Response('Not allowed from this site', { status: 403 });
-    if (tooMany(req.headers.get('CF-Connecting-IP') || '')) return new Response('Too many connections', { status: 429 });
+    if (!known) return new Response('Not allowed from this site', { status: 403 });
+    if (tooMany(ip)) return new Response('Too many connections', { status: 429 });
     return env.ROOM.get(env.ROOM.idFromName(code)).fetch(req);
   }
 };
