@@ -91,3 +91,7 @@ docs/        screenshots
 - If `rooms` is left empty, sessions connect browsers directly, so participants could see each other's IP address. The live site uses a session server, so this does not apply there.
 
 Font: [Onest](https://fonts.google.com/specimen/Onest), SIL Open Font License.
+
+### Player detection and fallback (2.3)
+
+Discovery now rejects image, profile, chat, ad and analytics URLs; it reads media fields only from typed video/audio metadata. If no compatible public source is found, the original website opens in its own window instead of showing an arbitrary page inside a tile. Cross-origin embeds cannot reliably report that they are playing; a persistent original-site fallback appears after six seconds. Companion 2.3 filters unrelated frame candidates and prioritizes visible video. It does not bypass provider access rules or remove in-player ads; use the original player’s own controls.
