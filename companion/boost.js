@@ -1,4 +1,4 @@
-// Runs inside embedded YouTube and Twitch players. Raises volume past 100%, and describes the sound so Samecast can line streams up
+// Runs inside embedded players. Raises volume past 100%, describes the sound so Samecast can line streams up, and moves players that take no commands themselves
 const SITES = ['https://samecast.pages.dev', 'http://localhost:8000'];  // the only pages it answers
 const around = location.ancestorOrigins ? location.ancestorOrigins[0] : (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 if (window.parent === window.top && window !== window.top && SITES.includes(around)) {
@@ -22,6 +22,7 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
         let n = made.get(v);
         if (!n) {
           if (gain <= 1) continue;
+          if (/^https?:/.test(v.currentSrc) && !v.crossOrigin && new URL(v.currentSrc).origin !== location.origin) continue;  // browsers would silence it
           ctx ||= new AudioContext();
           await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 400))]);
           if (ctx.state !== 'running') continue;  // needs a click first, retried below
@@ -87,6 +88,11 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     if (x && x.seconds > 0) listen(Math.min(95, +x.seconds || 0), String(x.id).slice(0, 40)); else if (x && ear) ear();
   });
   setInterval(() => { if (gain > 1) apply(); }, 1000);  // ads and quality changes can replace the video element
+  if (!/(^|\.)(youtube|twitch)\.(com|tv)$/.test(location.hostname)) {
+    const video = samecastVideo(s => window.parent.postMessage({ mvState: s }, around));
+    setInterval(video.send, 250);
+    addEventListener('message', e => { const m = e.source === window.parent && e.origin === around && e.data && e.data.mvDo; if (m) video.act(m); });
+  }
   const hello = () => window.parent.postMessage({ mvBoost: 'ready', mvEars: 1 }, around);
   hello(); addEventListener('load', hello);
 }

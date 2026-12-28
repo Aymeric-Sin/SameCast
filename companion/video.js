@@ -1,0 +1,43 @@
+// Reads and moves the video of one page: an embedded player on Samecast, or a site opened in its own window
+globalThis.samecastVideo ||= (tell, own) => {
+  // Netflix breaks when a page moves its video directly
+  const still = /(^|\.)netflix\.com$/.test(location.hostname), wired = new WeakSet();
+  // The main video is large, long and has sound. Ads, previews and backgrounds are short, looped, muted or sit in a box named after what they are
+  const ADS = /(^|[^a-z])(ads?|adbox|advert\w*|sponsor\w*|promo\w*|pre-?roll|mid-?roll|banner|teaser|preview|thumb\w*)([^a-z]|$)/i;
+  const named = v => { for (let e = v, i = 0; e && e !== document.body && i < 5; e = e.parentElement, i++) if (ADS.test(`${e.id} ${typeof e.className === 'string' ? e.className : ''}`)) return true; return false; };
+  function score(v) {
+    const r = v.getBoundingClientRect(), d = v.duration, live = d === Infinity; if (v.readyState < 1 || r.width < 120 || r.height < 70) return 0;
+    return r.width * r.height * (v.paused ? 1 : 1.5) * (live ? 2 : d >= 600 ? 4 : d >= 180 ? 2 : d < 65 ? .2 : 1) * (v.loop ? .1 : 1) * (v.muted && v.autoplay && !v.controls ? .5 : 1) * (named(v) ? .15 : 1);
+  }
+  let page = '', longest = 0;
+  // Many players show ads in the same video element. Then its length drops for a while
+  const isAd = v => {
+    if (page !== location.pathname) { page = location.pathname; longest = 0; }
+    if (Number.isFinite(v.duration)) longest = Math.max(longest, v.duration);
+    return Number.isFinite(v.duration) && longest >= 180 && v.duration < 180 && v.duration < longest * .5;
+  };
+  const best = () => {
+    let top = null, size = 0;
+    for (const v of document.querySelectorAll('video')) { const a = score(v); if (a > size) { top = v; size = a; } }
+    if (top && !wired.has(top)) { wired.add(top); for (const e of ['play', 'pause', 'seeked', 'ratechange', 'durationchange']) top.addEventListener(e, () => top === best() && send()); }
+    return [top, size];
+  };
+  function send() {
+    const [v, size] = best(); if (!v) return false;
+    const live = !Number.isFinite(v.duration);
+    tell({ t: v.currentTime, d: live ? 0 : v.duration, p: v.paused, r: v.playbackRate, m: v.muted, w: v.readyState < 3 || v.seeking, live, still, size, ad: isAd(v), at: Date.now() });
+    return true;
+  }
+  const act = m => {
+    const [v] = best(), x = m.x; if (!v || !m) return;
+    if (isAd(v) && /^(seek|rate|live)$/.test(m.k)) return;  // ads play as they are
+    if (m.k === 'play') v.play().catch(() => {});
+    else if (m.k === 'pause') v.pause();
+    else if (m.k === 'mute') v.muted = !!x;
+    else if (!Number.isFinite(x)) { if (m.k === 'live' && v.seekable.length) { v.currentTime = v.seekable.end(v.seekable.length - 1) - 2; v.play().catch(() => {}); } }
+    else if (m.k === 'seek' && !still) v.currentTime = Math.max(0, x);
+    else if (m.k === 'rate' && !still) v.playbackRate = Math.max(.25, Math.min(4, x));
+    else if (m.k === 'volume') v.volume = Math.max(0, Math.min(1, x));
+  };
+  return { send, act };
+};
