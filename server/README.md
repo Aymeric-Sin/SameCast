@@ -38,3 +38,5 @@ Run the source discovery and frontend logic unit tests:
 ```sh
 npm test
 ```
+
+The endpoint now returns an optional `embeds` list for credible public player metadata. It filters likely non-video and ad addresses and extracts structured media only from typed video/audio objects. This is a heuristic, not a guarantee that third-party embeds will play.

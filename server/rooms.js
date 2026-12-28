@@ -1,7 +1,7 @@
 // Passes messages between the host and the guests of a session, so nobody connects to anybody directly.
 // Everything is kept in memory and gone once the room is empty
 import { DurableObject } from 'cloudflare:workers';
-import { SELECTORS, collectServer } from './discovery.js';
+import { SELECTORS, collectServer, mediaAddress, mediaFile, playerAddress, structuredMedia } from './discovery.js';
 
 const SOCKETS = 60, SAME_IP = 12, HOST_SILENT = 8000;
 const LIMIT = { host: { size: 150000, burst: 400, rate: 150 }, guest: { size: 4000, burst: 60, rate: 15 } };  // size in characters, rate in messages per second
@@ -34,17 +34,21 @@ async function find(address) {
     u = new URL(res.headers.get('Location'), u);
   }
   const servers = [];
-  const type = res.headers.get('Content-Type') || '', files = new Set(), players = new Set(), tags = new Set(), frames = new Set(); let title = '', name = '', json = '';
+  const type = res.headers.get('Content-Type') || '', files = new Set(), players = new Set(), tags = new Set(), frames = new Set(), embeds = new Set(), jsonBlocks = []; let title = '', name = '', json = '';
   const csp = /frame-ancestors([^;]*)/i.exec(res.headers.get('Content-Security-Policy') || '');
   const shown = res.ok && !res.headers.get('X-Frame-Options') && (!csp || /\s(\*|https:)(\s|$)/.test(csp[1]));
   const AD = /doubleclick|googlesyndication|googletagmanager|adservice|adnxs|adform|taboola|outbrain|amazon-adsystem|criteo|(^|[^a-z])(ads?|advert\w*|vast|pre-?roll|banner|sponsor\w*)([^a-z]|$)/i;
   const small = e => ['width', 'height'].some(k => { const n = parseInt(e.getAttribute(k), 10); return n < 200 && !/%/.test(e.getAttribute(k)); }) || /display:\s*none/i.test(e.getAttribute('style') || '');
   const resolve = x => {
     if (typeof x !== 'string' || !x.trim()) return null;
-    try { const a = new URL(x.replace(/&amp;/g, '&'), u); a.hash = ''; return allowed(a) && !AD.test(a.href) && a.href.length < 1500 ? a.href : null; } catch { return null; }
+    try { const a = new URL(x.replace(/&amp;/g, '&'), u); a.hash = ''; return allowed(a) && !AD.test(a.href) && mediaAddress(a.href) && a.href.length < 1500 ? a.href : null; } catch { return null; }
   };
   const keep = (to, x) => { const value = resolve(x); if (value && to.size < 8) to.add(value); };
-  const either = x => /\.(mp4|webm|m3u8|mov|m4v|mp3)(\?|$)/i.test(x) ? keep(files, x) : keep(players, x);
+  const either = x => {
+    const url = resolve(x); if (!url) return;
+    if (mediaFile(url)) keep(files, url);
+    else if (playerAddress(url)) { keep(players, url); keep(embeds, url); }
+  };
   if (/^(video|audio)\/|mpegurl/i.test(type)) keep(files, u.href);
   else if (res.ok && /html/i.test(type)) {
     let size = 0;
@@ -58,13 +62,23 @@ async function find(address) {
       } })
       .on('title', { text(t) { if (name.length < 300) name += t.text; } })
       .on('video[src]:not([loop]), video:not([loop]) source[src], audio[src]', { element(e) { keep(tags, e.getAttribute('src')); } })
-      .on('iframe[src]', { element(e) { if (!small(e)) keep(frames, e.getAttribute('src')); } })
-      .on('script[type="application/ld+json"]', { text(t) { if (json.length < 200000) json += t.text; } })
+      .on('iframe[src]', { element(e) {
+        const url = resolve(e.getAttribute('src'));
+        const label = ['id', 'class', 'title', 'name'].map(k => e.getAttribute(k) || '').join(' ');
+        if (url && !small(e) && playerAddress(url) && !/(^|[^a-z])(ads?|advert[a-z]*|avatar|profile|chat|comment[s]?|widget|captcha|analytics)([^a-z]|$)/i.test(label)) keep(frames, url);
+      } })
+      .on('script[type="application/ld+json"]', {
+        element(e) { json = ''; e.onEndTag(() => { if (json.length && jsonBlocks.length < 16) jsonBlocks.push(json); json = ''; }); },
+        text(t) { if (json.length < 200000) json += t.text; }
+      })
       .transform(new Response(res.body.pipeThrough(part))).arrayBuffer().catch(() => {});
-    for (const m of json.matchAll(/"(contentUrl|embedUrl)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) { try { either(JSON.parse(`"${m[2]}"`)); } catch {} }
+    for (const block of jsonBlocks) for (const item of structuredMedia(block, resolve)) {
+      if (item.kind === 'file') keep(files, item.url);
+      else { keep(players, item.url); keep(embeds, item.url); }
+    }
   }
   for (const x of tags) files.add(x);  // what the page names as its video comes before what merely appears in it
-  return { title: (title || name).trim().slice(0, 200), files: [...files], players: [...players], frames: [...frames], servers, shown };
+  return { title: (title || name).trim().slice(0, 200), files: [...files], players: [...players], frames: [...frames], embeds: [...embeds], servers, shown };
 }
 
 export default {
@@ -75,7 +89,7 @@ export default {
       if (!known) return new Response('Not allowed from this site', { status: 403 });
       const headers = { 'Access-Control-Allow-Origin': site, Vary: 'Origin' };
       if (tooMany('find ' + ip, 30)) return new Response('Too many', { status: 429, headers });
-      try { return Response.json(await find(url.searchParams.get('url')), { headers }); } catch { return Response.json({ title: '', files: [], players: [], frames: [], servers: [], shown: null }, { headers }); }
+      try { return Response.json(await find(url.searchParams.get('url')), { headers }); } catch { return Response.json({ title: '', files: [], players: [], frames: [], embeds: [], servers: [], shown: null }, { headers }); }
     }
     if (!code) return new Response('Samecast rooms', { status: url.pathname === '/' ? 200 : 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
