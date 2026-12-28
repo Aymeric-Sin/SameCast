@@ -98,3 +98,7 @@ Discovery now rejects image, profile, chat, ad and analytics URLs; it reads medi
 ### Version 2.4
 
 Removed the server switcher, alternate-source collection and automatic failover. Old grouped links open their saved selection only. Fixed source-change tile sizing. Newly clicked pages wait up to two minutes for a visible started video before being offered to Samecast; unrelated tabs and known ads do not create tiles simply because the extension was clicked. Detection remains heuristic.
+
+### Version 2.4.1 — companion connection statuses
+
+The toolbar badge now shows `...` while waiting for a video, `on` only when receiving recent non-ad video state, `!` when permission or injection needs attention, `ad` while a reported ad plays, and `?` when connection or detection timed out. A player disappearing resets the badge immediately when its frame can report the loss, or after six seconds of silence. Hover the extension icon for details. Switching a server on the original site may still require a second click to authorize its player; no new permissions are introduced in this update.
