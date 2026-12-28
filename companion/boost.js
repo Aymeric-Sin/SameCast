@@ -1,5 +1,5 @@
 // Runs inside embedded YouTube and Twitch players. Raises volume past 100%, and describes the sound so Samecast can line streams up
-const SITES = ['https://samecast.pages.dev', 'http://localhost:8000', 'http://localhost:8123'];  // the only pages it answers
+const SITES = ['https://samecast.pages.dev', 'http://localhost:8000'];  // the only pages it answers
 const around = location.ancestorOrigins ? location.ancestorOrigins[0] : (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 if (window.parent === window.top && window !== window.top && SITES.includes(around)) {
   const made = new WeakMap();
