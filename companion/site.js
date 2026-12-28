@@ -1,11 +1,12 @@
 // Runs in a page that was opened from Samecast, for example a streaming site. Keeps its video in time with the session
 if (!globalThis.samecastSite) {
   globalThis.samecastSite = true;
-  let last = Date.now(), timer;
-  const stop = () => { clearInterval(timer); globalThis.samecastSite = false; };
-  const say = m => { try { chrome.runtime.sendMessage(m).catch(() => {}); } catch { stop(); } };  // the extension was updated or removed
+  let last = Date.now(), timer, active = true;
+  const stop = () => { active = false; clearInterval(timer); chrome.runtime.onMessage.removeListener(receive); globalThis.samecastSite = false; };
+  const say = m => { if (!active) return; try { chrome.runtime.sendMessage(m).catch(() => {}); } catch { stop(); } };  // the extension was updated or removed
   const v = samecastVideo(s => say({ k: 'state', s }));
-  chrome.runtime.onMessage.addListener(m => { if (m.k === 'do') v.act(m.m); else if (m.k === 'stop') stop(); });
+  const receive = m => { if (m.k === 'do') v.act(m.m); else if (m.k === 'stop') stop(); };
+  chrome.runtime.onMessage.addListener(receive);
   // Inspect only visible, plausibly video-sized frames. Decorative and ad
   // widgets are not candidates for extension permission or playback control.
   function candidateFrames() {
@@ -18,6 +19,7 @@ if (!globalThis.samecastSite) {
       const label = [u.hostname, u.pathname, f.id, f.name, f.title, f.className].join(' ');
       if (u.protocol !== 'https:' || unrelated.test(label)) continue;
       const evidence = /\b(video|player|embed|playback)\b/i.test(label) || f.allowFullscreen || /(?:fullscreen|autoplay)/i.test(f.allow || '');
+      if (!evidence && u.pathname === '/' && !u.search) continue;  // generic homepages aren't credible players
       out.push({ origin: u.origin, score: r.width * r.height * (evidence ? 3 : 1) });
     }
     return [...new Set(out.sort((a, b) => b.score - a.score).map(f => f.origin))].slice(0, 5);

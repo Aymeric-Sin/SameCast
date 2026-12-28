@@ -2,7 +2,7 @@
 const SITES = ['https://samecast.pages.dev', 'http://localhost:8000'];
 const inside = new Map();  // video tab: origins of large frames whose video we cannot see yet
 const frames = new Map();  // video tab: the frame that holds its main video
-const get = async () => ({ links: {}, wants: {}, ...await chrome.storage.session.get(['links', 'wants', 'offers', 'recent']) });
+const get = async () => ({ links: {}, wants: {}, pending: {}, offers: {}, ...await chrome.storage.session.get(['links', 'wants', 'offers', 'recent', 'pending']) });
 let queue = Promise.resolve();
 const change = f => queue = queue.then(async () => { const s = await get(); const r = await f(s); await chrome.storage.session.set(s); return r; }).catch(() => {});
 const toPage = (tab, m) => chrome.tabs.sendMessage(+tab, m, { frameId: 0 }).catch(() => {});
@@ -11,6 +11,15 @@ const hostOf = u => { try { return new URL(u).hostname; } catch { return ''; } }
 // The tab's own address can hold more, like private codes that Samecast left out. Loading it again would stop the video
 const sameVideo = (want, now) => { try { const a = new URL(want), b = new URL(now); return a.hostname === b.hostname && a.pathname.replace(/\/$/, '') === b.pathname.replace(/\/$/, '') && [...a.searchParams].every(([k, v]) => b.searchParams.get(k) === v); } catch { return false; } };
 const fromSamecast = s => s.frameId === 0 && SITES.includes(s.origin || new URL(s.url).origin);
+const currentProbe = (pending, url) => pending && Date.now() - pending.at < 120000 && sameVideo(pending.url, url);
+const confirmedVideo = s => s && s.eligible === true && !s.ad;
+const expireProbe = tab => change(s => {
+  const p = s.pending[tab];
+  if (s.links[tab] || !p || Date.now() - p.at < 120000) return;
+  delete s.pending[tab];
+  chrome.tabs.sendMessage(tab, { k: 'stop' }).catch(() => {});
+  flag(tab, '?', 'No video detected. Start playback and click again.');
+});
 
 async function inject(tab) {
   try { await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, files: ['video.js', 'site.js'] }); return true; } catch { return false; }
@@ -21,16 +30,17 @@ chrome.runtime.onMessage.addListener((m, from) => {
   const tab = from.tab?.id; if (tab == null || !m) return;
   if (m.k === 'state') return void relay(tab, from, m.s);
   if (m.k === 'look') return void get().then(async s => {
-    const l = s.links[tab], f = frames.get(tab); if (!l || f?.main && Date.now() - f.at < 3000) return;  // its video is already known, other frames do not matter
+    const l = s.links[tab], p = s.pending[tab], f = frames.get(tab); if (!l && !currentProbe(p, from.tab.url)) { if (p) expireProbe(tab); return; } if (f?.main && Date.now() - f.at < 3000) return;  // its video is already known, other frames do not matter
     await inject(tab);
-    const list = (Array.isArray(m.frames) ? m.frames : []).filter(o => /^https:\/\/[\w.-]+$/.test(o) && domain(hostOf(o)) !== l.dom), miss = [];
+    const list = (Array.isArray(m.frames) ? m.frames : []).filter(o => /^https:\/\/[\w.-]+$/.test(o) && domain(hostOf(o)) !== (l || p).dom), miss = [];
     for (const o of list) if (!await chrome.permissions.contains({ origins: [o + '/*'] })) miss.push(o);
     const mine = inside.get(tab) || new Map(); inside.set(tab, mine); mine.set(from.frameId, miss);
-    if (miss.length) { toPage(l.page, { k: 'inside', id: l.id, host: hostOf(miss[0]) }); flag(tab, '!', 'Click once more to allow the player inside this page'); }
+    if (miss.length) { if (l) toPage(l.page, { k: 'inside', id: l.id, host: hostOf(miss[0]) }); flag(tab, '!', 'Stay on this page and click once more to allow the possible video frame'); }
   });
   if (!fromSamecast(from)) return;
   if (m.k === 'want') change(s => { s.wants[tab] = m.list; s.recent = tab; for (const [k, l] of Object.entries(s.links)) if (l.page === tab && !m.list.some(w => w.id === l.id)) { delete s.links[k]; chrome.tabs.sendMessage(+k, { k: 'stop' }).catch(() => {}); } });
-  else if (m.k === 'took') change(s => { const o = s.offers?.[m.tab]; if (!o || o.page !== tab) return; delete s.offers[m.tab]; return join(s, m.tab, tab, m.id, o.dom); });
+  else if (m.k === 'took') change(async s => { const o = s.offers?.[m.tab]; if (!o || o.page !== tab) return; delete s.offers[m.tab]; delete s.pending[m.tab]; const current = await chrome.tabs.get(m.tab).catch(() => null); if (!current || !sameVideo(o.url, current.url)) return; return join(s, m.tab, tab, m.id, o.dom); });
+  else if (m.k === 'discard') change(s => { const o = s.offers[m.tab]; if (o?.page === tab) { delete s.offers[m.tab]; chrome.tabs.sendMessage(m.tab, { k: 'stop' }).catch(() => {}); flag(m.tab, '', 'Click to connect a video to Samecast'); } });
   else if (m.k === 'do') get().then(s => { const v = linkFor(s, tab, m.id); if (v) chrome.tabs.sendMessage(+v, { k: 'do', m: m.m }, frames.has(+v) ? { frameId: frames.get(+v).id } : {}).catch(() => {}); });
   else if (m.k === 'open' && /^https:\/\//.test(m.url)) change(async s => {
     const old = linkFor(s, tab, m.id);
@@ -41,18 +51,35 @@ chrome.runtime.onMessage.addListener((m, from) => {
 });
 
 async function relay(tab, from, s) {
+  const data = await get(), l = data.links[tab];
+  if (!l) {
+    const p = data.pending[tab];
+    if (!currentProbe(p, from.tab.url)) { if (p) expireProbe(tab); return; }
+    if (!confirmedVideo(s)) return;
+    return change(async data => {
+      const p = data.pending[tab];
+      if (data.links[tab] || data.offers[tab] || !currentProbe(p, from.tab.url)) return;
+      // Only send an offer for the explicitly clicked page, not a different
+      // redirect or popup, and only after actual video has been detected.
+      delete data.pending[tab];
+      data.offers[tab] = { page: p.page, dom: p.dom, url: p.url, at: Date.now() };
+      flag(tab, '...', 'Video detected; adding it to Samecast');
+      await chrome.tabs.sendMessage(p.page, { k: 'offer', tab, url: from.tab.url, title: from.tab.title || '' }, { frameId: 0 }).catch(() => { delete data.offers[tab]; flag(tab, '?', 'Open Samecast first and click again'); });
+    });
+  }
   const now = Date.now(), f = frames.get(tab);
   if (f && f.id !== from.frameId && now - f.at < 1500 && (s.ad && f.main || s.size < f.size * 1.2)) return;
   if (inside.get(tab)?.size && !s.ad) { inside.delete(tab); flag(tab, 'on', 'Connected to Samecast'); }
   frames.set(tab, { id: from.frameId, at: now, size: s.size, main: !s.ad && (s.live || s.d >= 65) });
-  const l = (await get()).links[tab];
-  if (!l) return chrome.tabs.sendMessage(tab, { k: 'stop' }).catch(() => {});
   toPage(l.page, { k: 'state', id: l.id, s, url: from.tab.url || '', title: from.tab.title || '' });
 }
 
 const usable = tab => /^https:/.test(tab.url || '') && !SITES.includes(new URL(tab.url).origin);
 const flag = (tab, text, tip) => { chrome.action.setBadgeText({ tabId: tab, text }).catch(() => {}); chrome.action.setTitle({ tabId: tab, title: tip }).catch(() => {}); };
 async function join(s, tab, page, id, dom) {
+  const old = linkFor(s, page, id);
+  if (old && +old !== tab) { delete s.links[old]; chrome.tabs.sendMessage(+old, { k: 'stop' }).catch(() => {}); }
+  delete s.pending[tab]; delete s.offers[tab];
   s.links[tab] = { page, id, dom, on: true };
   await chrome.storage.session.set(s);
   const ok = await inject(tab);
@@ -61,14 +88,19 @@ async function join(s, tab, page, id, dom) {
 }
 const connect = tab => change(async s => {
   const dom = domain(hostOf(tab.url)), now = s.links[tab.id];
-  const same = Object.entries(s.wants).flatMap(([page, list]) => list.map(w => ({ page: +page, ...w }))).filter(w => domain(w.host) === dom);
-  const w = now ? { page: now.page, id: now.id } : same.find(w => !linkFor(s, w.page, w.id));  // a second page of the same site becomes its own tile
+  const same = Object.entries(s.wants).flatMap(([page, list]) => list.map(w => ({ page: +page, ...w }))).filter(w => w.url && sameVideo(w.url, tab.url));
+  const w = now ? { page: now.page, id: now.id } : same.find(w => !linkFor(s, w.page, w.id));
   if (w) return join(s, tab.id, w.page, w.id, dom);
-  // Samecast does not have this page yet. Offer it to the tab used last
+  // New pages wait for playback evidence before Samecast creates a tile.
   const page = s.wants[s.recent] ? s.recent : +Object.keys(s.wants).pop();
   if (!page) return flag(tab.id, '?', 'Open samecast.pages.dev first, then click here again');
-  s.offers = { ...s.offers, [tab.id]: { page, dom } };
-  await chrome.tabs.sendMessage(page, { k: 'offer', tab: tab.id, url: tab.url, title: tab.title || '' }, { frameId: 0 }).catch(() => { delete s.wants[page]; flag(tab.id, '?', 'Open samecast.pages.dev first, then click here again'); });
+  if (currentProbe(s.offers[tab.id], tab.url)) return;
+  delete s.offers[tab.id];
+  s.pending[tab.id] = { page, dom, url: tab.url, at: Date.now() };
+  await chrome.storage.session.set(s);
+  flag(tab.id, '...', 'Waiting for a video on this page; start playback. No tile is added yet.');
+  const ok = await inject(tab.id);
+  if (!ok) flag(tab.id, '!', 'Could not inspect this page; allow access and click again');
 });
 chrome.action.onClicked.addListener(tab => {
   if (!usable(tab)) return flag(tab.id, '', 'Click this on the page with your video, not here');
@@ -93,13 +125,13 @@ chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: 'all', title: 'Allow on every site, so it never asks again', contexts: ['action'] }));
   for (const site of SITES) for (const t of await chrome.tabs.query({ url: new URL(site).protocol + '//' + new URL(site).hostname + '/*' }).catch(() => [])) chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['bridge.js'] }).catch(() => {});
 });
-chrome.tabs.onUpdated.addListener((tab, x, info) => { if (x.status === 'loading') inside.delete(tab); if (x.status === 'complete') change(async s => {
+chrome.tabs.onUpdated.addListener((tab, x, info) => { if (x.status === 'loading') { inside.delete(tab); frames.delete(tab); if (x.url) change(s => { if (s.pending[tab] && !sameVideo(s.pending[tab].url, x.url)) delete s.pending[tab]; if (s.offers[tab] && !sameVideo(s.offers[tab].url, x.url)) delete s.offers[tab]; }); } if (x.status === 'complete') change(async s => {
   const l = s.links[tab]; if (!l) return;
   if (!info.url || domain(hostOf(info.url)) === l.dom) { const ok = await inject(tab); if (ok) l.on = true; if (ok || !l.on) return; }
   delete s.links[tab]; toPage(l.page, { k: 'gone', id: l.id });  // went to another site
 }); });
 chrome.tabs.onRemoved.addListener(tab => { frames.delete(tab); inside.delete(tab); change(s => {
-  const l = s.links[tab]; delete s.links[tab]; delete s.wants[tab];
+  const l = s.links[tab]; delete s.links[tab]; delete s.wants[tab]; delete s.pending[tab]; delete s.offers[tab];
   if (l) toPage(l.page, { k: 'gone', id: l.id });
-  for (const [k, x] of Object.entries(s.links)) if (x.page === tab) delete s.links[k];
+  for (const map of [s.links, s.pending, s.offers]) for (const [k, x] of Object.entries(map)) if (x.page === tab) delete map[k];
 }); });
