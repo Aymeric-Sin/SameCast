@@ -270,8 +270,16 @@ async function mount(t) {
   else if (t.kind === 'kick') plain(frame(`https://player.kick.com/${t.ref}?autoplay=true&muted=${t.muted || !awake()}`));
   else if (t.kind === 'frame') plain(frame(t.ref));
   else if (t.kind === 'embed') {
-    // The publisher's player is rendered as-is. Its frame policy still applies.
-    plain(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation'));
+    // A cross-origin iframe cannot prove that a picture is a video, even on load.
+    // Keep its native controls, sandbox and an escape hatch; never pretend it is playing.
+    const f = box(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation'));
+    const help = () => {
+      if (!live()) return;
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = 'No video? Open original'; b.onclick = () => useOriginal(t);
+      say(t, ''); t.noteEl.append(b); t.noteEl.hidden = false; t.noteEl.classList.add('calm');
+    };
+    f.onerror = help; t.timer = setTimeout(help, 6000);
   }
   else if (t.kind === 'other' && !t.looked && SET.rooms) {
     t.looked = true; say(t, `Looking for the video on ${new URL(t.url).host}…`);
@@ -282,13 +290,18 @@ async function mount(t) {
     }
     mount(t);
   } else if (t.kind === 'other') {
-    plain(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation')); say(t, 'If this stays blank, the site does not allow being shown elsewhere.');
-    if (/^https:/.test(t.url)) { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Use its own window'; b.onclick = () => { if (locked()) return; Object.assign(t, parse('window:' + t.url)); t.ask = null; name(t); mount(t); changed(); }; t.noteEl.append(b); }
-    setTimeout(() => {
-      if (!live()) return;
-      const b = t.noteEl.querySelector('button'); say(t, '');
-      if (b) { t.noteEl.append(b); t.noteEl.hidden = false; t.noteEl.classList.add('calm'); }
-    }, 15000);
+    // A general web page is not a verified player. No more blank/white website
+    // iframe when discovery is unavailable or returns no useful public media.
+    const w = parse('window:' + t.url);
+    if (w && !w.error) {
+      const label = t.label; Object.assign(t, w, { ask: null, page: t.page || t.url });
+      name(t, label); mount(t); changed();
+    } else {
+      const c = document.createElement('div'), p = document.createElement('p'), b = document.createElement('button');
+      c.className = 'site'; p.textContent = 'No compatible video player was found. Open the original website to watch it.';
+      b.type = 'button'; b.className = 'main'; b.textContent = 'Open original website'; b.onclick = () => popup(t.ref);
+      c.append(p, b); box(c);
+    }
   } else if (t.kind === 'site') { box(card(t)); wants(); }
   else {
     const own = t.kind === 'local', file = own && files.get(t.ref);
@@ -336,15 +349,24 @@ async function mount(t) {
 // Ask the Worker only for public, explicitly published sources. An arbitrary
 // collection of iframes or quality variants does not imply alternate servers.
 const SOURCE_LIMIT = 6;
+function safeDiscoveredMedia(u) {
+  const where = u.hostname + u.pathname;
+  return !/doubleclick|googlesyndication|googletagmanager|adservice|adnxs|adform|taboola|outbrain|amazon-adsystem|criteo/i.test(u.hostname)
+    && !/(^|[./_-])(ads?|adbox|advert[a-z]*|analytics|tracking|pixel|banner|sponsor[a-z]*|avatars?|profile|account|login|signup|comments?|chat|widget|captcha|recaptcha|thumbnails?|poster|logo)(?=$|[./_-])/i.test(where)
+    && !/\.(png|jpe?g|webp|gif|svg|ico|avif|css|m?js|json|woff2?|ttf|pdf)$/i.test(u.pathname);
+}
+function apparentPlayer(u) {
+  return /(^|[./_-])(embed|emb|player|video)(?=$|[./_-])/i.test(u.hostname + u.pathname);
+}
 function discoverCandidate(raw, type) {
   if (typeof raw !== 'string' || raw.length > 1500) return null;
   let u; try { u = new URL(raw); } catch { return null; }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.origin === location.origin) return null;
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.origin === location.origin || !safeDiscoveredMedia(u)) return null;
   const i = parse(u.href);
   if (!i || i.error || i.kind === 'site' || i.kind === 'local') return null;
   if (type === 'file') return i.kind === 'file' ? i : null;
   if (i.kind !== 'other') return i;
-  if (type !== 'embed') return null;
+  if (type !== 'embed' && (type !== 'legacyEmbed' || !apparentPlayer(u))) return null;
   const e = parse('embed:' + u.href);
   return e.error ? null : e;
 }
@@ -363,13 +385,12 @@ function discoveryResult(r, page) {
   const list = k => Array.isArray(r[k]) ? r[k].slice(0, 12) : [];
   // Legacy /find responses and ordinary pages: select ONE best candidate,
   // never silently treat unrelated media or alternate encodings as servers.
-  for (const [urls, type] of [[list('players'), 'known'], [list('frames'), 'known'], [list('files'), 'file'], [list('players'), 'embed']]) {
+  for (const [urls, type] of [[list('players'), 'known'], [list('frames'), 'known'], [list('files'), 'file'], [list('embeds'), 'legacyEmbed'], [list('players'), 'legacyEmbed']]) {
     for (const raw of urls) {
       const info = discoverCandidate(raw, type);
       if (info) return { title, sources: [{ info, label: 'Server 1' }] };
     }
   }
-  if (r.shown && !net) return null;
   const w = parse('window:' + page);
   return w.error ? null : { title, sources: [{ info: w, label: 'Original website' }] };
 }
@@ -432,6 +453,16 @@ let bridge = false;
 const link = m => window.postMessage({ mvLink: m }, location.origin);
 const wants = () => { if (bridge) link({ k: 'want', list: tiles.filter(t => t.kind === 'site').map(t => ({ id: t.sid, host: new URL(t.ref).hostname })) }); };
 const plainPath = u => { try { const x = new URL(u); return x.hostname + x.pathname.replace(/\/$/, ''); } catch { return ''; } };
+function useOriginal(t) {
+  const url = t.page || t.from || t.ref;
+  if (!url || !/^https?:\/\//.test(url)) return;
+  if (guest() || !['embed', 'other'].includes(t.kind)) return popup(url);
+  const info = parse('window:' + url);
+  if (!info || info.error) return popup(url);
+  const label = t.sourceTitle || t.label;
+  Object.assign(t, info, { ask: null, sourceResume: null, page: url, card: null, cardKey: null, joined: '', inside: '', moved: false });
+  name(t, label); mount(t); changed(); openSite(t);
+}
 function openSite(t) {
   t.moved = false; card(t);
   if (bridge) { wants(); link({ k: 'open', id: t.sid, url: t.ref }); }
@@ -445,11 +476,11 @@ function card(t) {
   p.textContent = t.moved ? 'The host moved to another page, like the next episode.'
     : on && t.far.ad ? (guest() ? 'An ad is playing. You catch up with the others afterwards.' : 'An ad is playing. The others wait until it is over.')
     : on ? 'Playing in its own window. Pause and move it from here or there, everyone in the session follows the host.'
-    : t.inside ? `The video sits in a player from ${t.inside}. Click the Samecast button of your browser on that page once more to allow it.`
+    : t.inside ? `A possible player on ${t.inside} needs permission. Open the original page, start the video, then click the Samecast browser button there again.`
     : t.joined === 'no' ? 'This page could not be connected. Click the Samecast button of your browser on it once more, and allow it when your browser asks.'
     : t.joined ? (quiet ? 'Connected, but no video was found yet. Start it there. If it already plays, click the Samecast button on that page once more.' : 'Connected. Start the video in its window.')
     : bridge ? 'Opens in its own window, with your own account. The first time on each site, start the video there and click the Samecast button of your browser.'
-    : 'Watch in its original window without an extension. The optional companion allows synchronized controls on supported sites.';
+    : 'No verified in-page player is available. Watch on the original website without an extension; the optional companion can synchronize supported players.';
   c.replaceChildren(h, p, b); return c;
 }
 addEventListener('message', e => {
@@ -810,7 +841,7 @@ function make(info) {
   t.k.mute.onclick = () => setMuted(t, !t.muted);
   t.k.re.onclick = () => { t.failedSources = null; if (t.kind === 'other') t.looked = false; mount(t); };
   t.k.servers.onclick = () => showSources(t);
-  t.k.original.onclick = () => popup(t.page || t.ref, Math.min(1280, screen.availWidth - 80), Math.min(760, screen.availHeight - 80));
+  t.k.original.onclick = () => useOriginal(t);
   t.k.big.onclick = () => setFocus(focus === t ? null : t);
   t.k.del.onclick = () => remove(t);
   const q = c => el.querySelector(c), bar = q('.time input');
