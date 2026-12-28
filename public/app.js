@@ -1,20 +1,21 @@
 'use strict';
-const SET = Object.assign({ rooms: '', twitch: '', youtube: '' }, window.SAMECAST);     // from config.js
+const SET = Object.assign({ rooms: '', twitch: '', youtube: '' }, window.SAMECAST);
 const $ = id => document.getElementById(id);
+const put = (el, k, v) => { if (el[k] !== v) el[k] = v; };  // writing an unchanged value still costs a style pass
 const stage = $('stage'), MAX = 16, GAP = 10, BAR = 34, HOST = location.hostname || 'localhost';
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('mv.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('mv.' + k, JSON.stringify(v)); } catch {} }
 };
-const opt = Object.assign({ side: 'right', rail: null, solo: true, edge: true, small: 'keep', stats: false, chat: false, split: false }, store.get('opt', {}));
+const opt = Object.assign({ side: 'right', rail: null, solo: true, edge: true, small: 'keep', quality: 'auto', stats: false, chat: false, split: false }, store.get('opt', {}));
 if (!opt.v) { opt.v = 2; opt.rail = null; }
-let tiles = [], focus = null, seq = 0;      // focus = tile shown large, or null for grid
+let tiles = [], focus = null, seq = 0;  // focus: the large tile, or null for the grid
 
-/* ---------- Links → { kind, ref, url, label } ---------- */
+/* Links */
 function parse(raw) {
   let s = raw.trim(), u;
   if (!s) return null;
-  if (/^[A-Za-z0-9_]{3,25}$/.test(s)) s = 'https://www.twitch.tv/' + s;   // bare name = Twitch channel
+  if (/^[A-Za-z0-9_]{3,25}$/.test(s)) s = 'https://www.twitch.tv/' + s;
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
   try { u = new URL(s); } catch { return { error: `“${raw}” is not a link.` }; }
   if (!/^https?:$/.test(u.protocol)) return { error: 'Only http and https links work.' };
@@ -59,7 +60,7 @@ function parse(raw) {
   }
   if (h === 'bilibili.com' && /^BV\w+$/.test(p[1] || '')) return ok('frame', `https://player.bilibili.com/player.html?bvid=${p[1]}&autoplay=1&muted=1&danmaku=0`, 'Bilibili', 'https://www.bilibili.com/video/' + p[1]);
   if (/\.(mp4|webm|ogv|mov|m4v|m3u8)$/i.test(u.pathname)) return ok('file', u.href, decodeName(p[p.length - 1]), u.href);
-  return ok('other', u.href, h, u.href);       // unknown site: try its page in a locked-down frame
+  return ok('other', u.href, h, u.href);
 }
 const decodeName = s => { try { return decodeURIComponent(s); } catch { return s; } };
 function secs(t) {
@@ -69,7 +70,7 @@ function secs(t) {
   return m ? (m[1] | 0) * 3600 + (m[2] | 0) * 60 + (m[3] | 0) : 0;
 }
 
-/* ---------- Player libraries, loaded only when first needed ---------- */
+/* Player libraries */
 const libs = {};
 function lib(src, integrity) {
   return libs[src] ||= new Promise((res, rej) => {
@@ -86,7 +87,7 @@ const youtube = () => ytReady ||= new Promise((res, rej) => {
   lib('https://www.youtube.com/iframe_api').catch(e => { ytReady = null; rej(e); });
 });
 
-/* ---------- Players. Each sets t.api = { mute, muted, volume, small, live, stop } when it can be controlled ---------- */
+/* Players */
 function frame(src, sandbox) {
   const f = document.createElement('iframe');
   f.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture';
@@ -98,11 +99,11 @@ function frame(src, sandbox) {
 async function mount(t) {
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
-  const run = t.run = (t.run | 0) + 1, live = () => t.run === run;   // ignore late callbacks after reload/removal
+  const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
   t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
   const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
   const box = el => { t.fit.append(el); return el; };
-  // No way to know when these start, so give the reader a few seconds to press play before treating them as playing
+  // These players report nothing, so assume they started after 5 seconds
   const plain = el => { box(el); t.timer = setTimeout(() => { if (live()) { t.playing = true; paint(); } }, 5000); };
 
   if (t.kind.startsWith('yt')) {
@@ -125,22 +126,22 @@ async function mount(t) {
             if (!t.isLive) return;
             const from = this.gap(), run = t.toLive = (t.toLive | 0) + 1;
             y.setPlaybackRate(1); y.seekTo(Math.max(y.getDuration() || 0, y.playerInfo?.progressState?.seekableEnd || 0) + 60, true); y.playVideo();
-            setTimeout(() => {                              // some players ignore the jump: open the live again, which always starts at the newest moment
+            setTimeout(() => {  // reopen the live if the player ignored the jump
               if (!live() || t.toLive !== run || t.lined || guest() || y.getPlayerState() === 2) return;
               const now = this.gap(), id = y.getVideoData?.()?.video_id;
               if (id && now != null && now > 20 && (from == null || now > from - 5)) y.loadVideoById(id);
             }, 3500);
           },
           gap() { const e = y.playerInfo?.progressState?.seekableEnd || y.getDuration(); return e > 0 ? e - y.getCurrentTime() : null; },
-          behind() {                                        // seconds behind the newest moment, or null
+          behind() {
             if (y.getPlayerState() !== 1 || !y.getVideoData?.()?.isLive) return null;
             return this.gap();
           },
           paused: () => y.getPlayerState() === 2, moving: () => y.getPlayerState() === 1, time: () => y.getCurrentTime() || 0,
           where() {
             const g = y.playerInfo?.progressState || {}, end = g.seekableEnd || y.getDuration() || 0;
-            t.zero = Math.min(t.zero ?? Infinity, Date.now() / 1000 - end);   // YouTube reports the live edge in steps of a few seconds: the smallest value is the true start
-            if (end !== t.end) { t.end = end; t.endAt = Date.now(); }          // the end keeps growing while paused, even if not reported
+            t.zero = Math.min(t.zero ?? Infinity, Date.now() / 1000 - end);  // the live edge is reported in steps, the smallest value is the true start
+            if (end !== t.end) { t.end = end; t.endAt = Date.now(); }
             return { pos: fine(t), start: g.seekableStart || 0, end: end + (Date.now() - t.endAt) / 1000, locked: g.allowSeeking === false };
           },
           seek(x, stay) { t.rewound = true; t.toLive = (t.toLive | 0) + 1; if (t.fast || t.isLive) { t.fast = false; y.setPlaybackRate(1); } y.seekTo(x, true); if (!stay) y.playVideo(); },
@@ -164,7 +165,7 @@ async function mount(t) {
     const d = box(document.createElement('div'));
     const p = new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(t.start ? { time: t.start + 's' } : {}) });
     const T = Twitch.Player, on = (e, f) => p.addEventListener(e, () => live() && f());
-    const go = () => { t.want = true; t.tries = 0; t.tried = Date.now(); p.play(); };   // uncover() presses play again if this does not take
+    const go = () => { t.want = true; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
     on(T.READY, () => {
       t.api = {
         mute: m => p.setMuted(m), muted: () => p.getMuted(), volume: v => p.setVolume(v / 100),
@@ -177,15 +178,15 @@ async function mount(t) {
         paused: () => !t.hid && p.isPaused(), moving: () => !p.isPaused(), time: () => p.getCurrentTime() || 0,
         where() {
           if (t.kind !== 'tw') return { start: 0, end: p.getDuration() || 0, pos: fine(t) };
-          const end = t.cast ? (Date.now() + (guest() && net.skew || 0) - t.cast.t0) / 1000 : 0;   // guests go by the host's clock
+          const end = t.cast ? (Date.now() + (guest() && net.skew || 0) - t.cast.t0) / 1000 : 0;
           return { start: 0, end, pos: t.past ? t.past.want ?? fine(t) : t.halt ? (t.halt.at - (t.cast?.t0 || 0)) / 1000 - t.halt.lag : end - (t.lag || 0) };
         },
-        seek(x, stay) {                                      // x = seconds since the broadcast began
+        seek(x, stay) {
           if (t.kind !== 'tw') { t.quiet = Date.now() + 5000; p.seek(x); if (!stay) go(); return; }
           t.quiet = Date.now() + 5000; t.halt = null;
           const known = t.past ? p.getDuration() : 0;
           if (t.past && x < known - 5) { p.seek(x); if (!stay) go(); return; }
-          t.past = { want: Math.max(0, x), tries: 0 };       // (re)loading the recording also picks up its newest minutes
+          t.past = { want: Math.max(0, x), tries: 0 };
           p.setVideo('v' + t.cast.id, Math.floor(t.past.want)); go();
         },
         pause: () => { t.asked = Date.now(); t.hid = t.want = false; p.pause(); }, play: () => go(), stuck: () => p.isPaused(), again: () => p.play(),
@@ -194,13 +195,14 @@ async function mount(t) {
           const x = p.getPlaybackStats?.()?.hlsLatencyBroadcaster;
           return x > 0 ? x : null;
         },
-        small(max) {                                        // max = 0 puts back whatever was playing before
+        small(max) {
           if (!max) { if (t.before) { p.setQuality(t.before); t.before = t.low = null; } return; }
           if (t.low === max) return;
-          const all = (p.getQualities() || []).map(q => typeof q === 'string' ? q : q.group || q.name).filter(Boolean);
-          const by = all.filter(q => parseInt(q, 10) > 0).sort((a, b) => parseInt(b, 10) - parseInt(a, 10));
-          const want = by.find(q => parseInt(q, 10) <= max) || by[by.length - 1];
-          if (want) { t.before ||= p.getQuality() || 'auto'; t.low = max; p.setQuality(want); }
+          // "chunked" is Twitch's name for the original quality
+          const by = (p.getQualities() || []).map(q => typeof q === 'string' ? { id: q, h: parseInt(q, 10) } : { id: q.group || q.name, h: parseInt(q.name, 10) || parseInt(q.group, 10) })
+            .map(q => q.id === 'chunked' && !q.h ? { ...q, h: 1e4 } : q).filter(q => q.id && q.h > 0).sort((a, b) => b.h - a.h);
+          const want = max >= 2160 ? by[0] : by.find(q => q.h <= max) || by[by.length - 1];
+          if (want) { t.before ||= p.getQuality() || 'auto'; t.low = max; if (p.getQuality() !== want.id) p.setQuality(want.id); }
         },
         stats() { const x = p.getPlaybackStats?.() || {}; return [x.videoResolution, x.fps && Math.round(x.fps) + ' fps', x.skippedFrames != null && x.skippedFrames + ' dropped', x.bufferSize != null && (+x.bufferSize).toFixed(1) + ' s buffer', late(t)]; },
         stop() { try { p.pause(); } catch {} }
@@ -208,10 +210,10 @@ async function mount(t) {
       t.before = t.low = null; t.hid = false; t.tries = t.asked = 0; t.ready = Date.now(); go();
     });
     on(T.PLAYING, () => {
-      t.hid = false; t.tries = 0;
+      t.hid = t.over = false; t.tries = 0;
       started();
       if (t.kind === 'tw') { t.isLive = true; if (token() && !guest()) recording(t).catch(() => {}); }
-      if (t.past?.want != null) {                           // the recording runs a little behind live: start no later than its end
+      if (t.past?.want != null) {
         const want = t.past.want, end = p.getDuration(), to = Math.max(0, Math.min(want, end - 8));
         t.past.want = null;
         if (Math.abs(p.getCurrentTime() - to) > 4) p.seek(to);
@@ -221,15 +223,17 @@ async function mount(t) {
       clock(t);
     });
     on(T.PAUSE, () => {
-      if (Date.now() - (t.asked || 0) > 1500 && Date.now() - (t.covered || 0) < 1500) { t.hid = true; t.tries = 0; return; }   // Twitch paused it, not a person: see uncover()
-      if (Date.now() > (t.quiet || 0)) t.want = false;       // paused by a person in Twitch's own player
+      // Paused by Twitch, not by a person
+      if (Date.now() - (t.asked || 0) > 1500 && Date.now() > (t.quiet || 0) && !document.hidden && !t.over && (Date.now() - (t.covered || 0) < 1500 || document.activeElement !== t.fit.querySelector('iframe'))) { t.hid = true; t.tries = 0; return; }
+      if (Date.now() > (t.quiet || 0)) t.want = false;
       if (t.kind === 'tw' && !t.past && Date.now() > (t.quiet || 0)) t.halt = { at: Date.now(), lag: t.lag || 5 }; clock(t); });
-    on(T.PLAY, () => {                                       // resumed with Twitch's own button: continue from the pause, not from live
+    on(T.PLAY, () => {
       const h = t.halt; t.halt = null;
       if (h && !guest() && !t.past && t.cast && Date.now() - h.at > 2000 && Date.now() > (t.quiet || 0)) t.api.seek((h.at - t.cast.t0) / 1000 - h.lag);
     });
-    on(T.ENDED, () => {                                      // reached the end of what the recording had when it loaded
-      if (!t.past) { t.want = false; return; }
+    on(T.ENDED, () => {
+      t.over = true;
+      if (!t.past) { t.want = t.hid = false; return; }
       const at = p.getDuration();
       if (at - (t.past.from || 0) > 20) { t.past = { want: at, from: at }; t.quiet = Date.now() + 5000; p.setVideo('v' + t.cast.id, Math.floor(at)); go(); }
       else { toast(`${t.label} caught up with the recording. Back to live.`); goLive(t); }
@@ -268,40 +272,40 @@ async function mount(t) {
   }
 }
 
-/* ---------- Staying close to live ---------- */
-// Every stream has its own normal delay, set by its broadcaster. Learn the smallest one seen, then correct only when it drifts past that.
+/* Staying close to live */
+// Every broadcast has its own normal delay. Learn the smallest one, then correct only when the player drifts past it
 const late = t => (t.lag == null ? '' : t.lag.toFixed(1) + ' s behind live') + (guest() && t.off != null ? `\n${Math.abs(t.off).toFixed(2)} s ${t.off < 0 ? 'behind' : 'ahead of'} host` : '');
 const relearn = t => { t.best = t.lag = null; t.slow = 0; t.rewound = t.fast = false; };
 function chase(t, now = Date.now()) {
   let d = null;
   try { d = t.playing ? t.api?.behind?.() ?? null : null; } catch {}
-  try { if (t.api?.rate && t.playing && t.api.paused()) t.rewound = true; } catch {}   // a paused stream continues from the pause
+  try { if (t.api?.rate && t.playing && t.api.paused()) t.rewound = true; } catch {}
   const before = t.lag; t.lag = d;
-  if (d == null || !opt.edge || guest() || t.lined) return;             // guests follow the host instead
-  if (t.api.rate && before != null && d - before > 5) t.rewound = true;   // a stall cannot grow this fast: the viewer went back
+  if (d == null || !opt.edge || guest() || t.lined) return;
+  if (t.api.rate && before != null && d - before > 5) t.rewound = true;
   if (t.rewound) return;
   if (t.best == null || d < t.best) t.best = Math.max(0, d);
   const over = d - t.best;
   if (t.fast) { if (over < 1.5) { t.fast = false; t.api.rate(1); } return; }
   t.slow = over > 4 ? (t.slow | 0) + 1 : 0;
-  if (t.slow < 3) return;                                   // about 6 seconds in a row, so a brief wobble is ignored
+  if (t.slow < 3) return;
   if (t.api.rate && over < 25) { t.fast = true; t.api.rate(1.25); }
-  else if (!t.halt && now - (t.jumped || 0) > 60000) { t.jumped = now; t.slow = 0; t.api.live(); }   // costs a blink, so once a minute at most
+  else if (!t.halt && now - (t.jumped || 0) > 60000) { t.jumped = now; t.slow = 0; t.api.live(); }
 }
 
-// Players report their position only a few times per second. Remember when each report arrived to know the position in between.
+// Players report their position a few times per second. This estimates it in between
 function fine(t) {
   const v = t.api.time(), now = performance.now(), c = t.cur;
   if (!c || c.v !== v) t.cur = { v, at: now };
   return t.cur.v + (t.api.moving() ? Math.min(1.2, (now - t.cur.at) / 1000) * (t.api.speed?.() || 1) : 0);
 }
 
-/* ---------- Pause and rewind ---------- */
+/* Pause and rewind */
 const clockText = x => { x = Math.max(0, Math.round(x)); const h = Math.floor(x / 3600), m = Math.floor(x / 60) % 60, s = String(x % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
 const canMove = t => t.playing && t.api?.where;
 
-// Twitch's live player cannot go back, but most channels publish the recording while they are still live. This finds it.
-const CLIENT_ID = SET.twitch;                               // with this filled in, visitors only press Connect
+// Twitch's live player cannot go back, but the recording of the current broadcast can
+const CLIENT_ID = SET.twitch;
 const clientId = () => CLIENT_ID || store.get('twId', '');
 const token = () => store.get('twToken', '');
 async function helix(path) {
@@ -320,7 +324,7 @@ function recording(t) {
     return t.cast = { id: v.id, t0: Date.parse(v.created_at) };
   })().finally(() => { t.finding = null; });
 }
-async function ready(t) {                                   // true when this stream can go back
+async function ready(t) {
   if (!canMove(t)) return false;
   if (!t.isLive || t.cast) return true;
   if (t.kind !== 'tw') {
@@ -345,10 +349,10 @@ async function seek(t, to) {
 }
 async function skip(t, by) {
   if (locked() || !canMove(t)) return;
-  if (t.kind === 'tw' && !await ready(t)) return;           // the Twitch position is only known once the recording is
+  if (t.kind === 'tw' && !await ready(t)) return;
   return seek(t, t.api.where().pos + by);
 }
-async function toggle(t, want) {                            // want: true = pause, false = resume
+async function toggle(t, want) {
   if (locked() || !t.api?.pause || !t.playing) return;
   const is = t.api.paused();
   if (want === is) return;
@@ -361,53 +365,57 @@ async function toggle(t, want) {                            // want: true = paus
   else t.api.play();
   poke(); setTimeout(() => clock(t), 300);
 }
-function goLive(t) { if (locked() || !canMove(t) || !t.isLive) return; if (t.lined) lineStop(); relearn(t); t.nudge = null; t.hold = 0; try { t.api.live(); } catch {} clock(t); poke(); }
-// Twitch pauses a player while a menu, window or message covers it, and a shadow counts (the 62 px). Start it again once it is in the open, and retry a start that did not take
-const COVERS = '#menu:popover-open,#opts[open]>div,#line:not([hidden]),#toast:not([hidden]),:fullscreen #desk';
+function goLive(t) { if (locked() || !canMove(t) || !t.isLive) return; if (t.lined) { lineLive(); return clock(t); } relearn(t); t.nudge = null; t.hold = 0; try { t.api.live(); } catch {} clock(t); poke(); }
+// Twitch pauses players that are covered, even by a shadow (62 px). Restart them once they are visible again
+const COVERS = '#menu:not([hidden]),#opts[open]>div,#line:not([hidden]),#toast:not([hidden]),:fullscreen #desk';
 function uncover() {
   if (document.hidden || !tiles.some(t => t.kind.startsWith('tw'))) return;
   const all = !!document.querySelector('dialog[open]'), over = [...document.querySelectorAll(COVERS)].map(e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e).boxShadow === 'none' ? 0 : 62; return { left: r.left - s, right: r.right + s, top: r.top - s, bottom: r.bottom + s }; }), now = Date.now();
   for (const t of tiles) if (t.kind.startsWith('tw')) {
-    const r = t.el.getBoundingClientRect();
-    if (all || over.some(o => o.left < r.right && o.right > r.left && o.top < r.bottom && o.bottom > r.top + BAR)) { t.covered = now; continue; }
+    const r = over.length ? t.el.getBoundingClientRect() : null;
+    if (all || r && over.some(o => o.left < r.right && o.right > r.left && o.top < r.bottom && o.bottom > r.top + BAR)) { t.covered = now; continue; }
     const wait = [400, 900, 2000, 5000, 10000][t.tries || 0];
     if (!wait || now - (t.covered || 0) < 300 || !t.api?.stuck || now - (t.asked || 0) < 1500 || !(t.hid || t.want)) continue;
     if (now - Math.max(t.covered || 0, t.ready || 0, t.tried || 0) < wait) continue;
     t.tried = now;
-    try { if (t.api.stuck()) t.tries = (t.tries || 0) + 1;
-      if (t.api.stuck()) t.api.again(); else { t.hid = false; t.tries = 0; } } catch {}
+    try {
+      if (t.api.stuck()) { t.tries = (t.tries || 0) + 1; t.api.again(); }
+      else { t.hid = false; t.tries = 0; }
+    } catch {}
   }
 }
 setInterval(uncover, 200);
 function clock(t) {
-  const el = t.el, box = el.querySelector('.time'), gone = el.querySelector('.gone');
-  box.hidden = !canMove(t);
-  if (box.hidden) { gone.hidden = true; return; }
+  const { time, gone, tog, now } = t.ui, bar = t.bar, move = canMove(t);
+  put(time, 'hidden', !move);
+  if (!move) return put(gone, 'hidden', true);
   let w, still; try { w = t.api.where(); still = t.api.paused(); } catch { return; }
   if (!t.isLive) {
-    icon(el.querySelector('.tog'), still ? 'play' : 'pause', still ? 'Resume' : 'Pause');
-    const now = el.querySelector('.now'); now.disabled = true; now.title = ''; now.classList.remove('on'); now.textContent = `${clockText(t.scrub ? +t.bar.value : w.pos)} / ${clockText(w.end)}`;
-    gone.hidden = true; t.bar.disabled = false;
-    if (!t.scrub) { t.bar.min = 0; t.bar.max = Math.ceil(w.end); t.bar.value = w.pos; }
-    t.bar.setAttribute('aria-valuetext', now.textContent); return;
+    icon(tog, still ? 'play' : 'pause', still ? 'Resume' : 'Pause');
+    put(now, 'disabled', true); put(now, 'title', ''); now.classList.remove('on'); put(now, 'textContent', `${clockText(t.scrub ? +bar.value : w.pos)} / ${clockText(w.end)}`);
+    put(gone, 'hidden', true); put(bar, 'disabled', false);
+    return span(t, 0, w.end, w.pos, now.textContent);
   }
-  const usual = t.kind === 'tw' ? 0 : t.best || 0, back = Math.max(0, w.end - (t.scrub ? +t.bar.value : w.pos) - usual);
-  const behind = t.kind === 'tw' ? !!t.past || !!t.halt : still || (t.rewound && back > 3);
+  const usual = t.kind === 'tw' ? 0 : t.best || 0, back = Math.max(0, w.end - (t.scrub ? +bar.value : w.pos) - usual);
+  const behind = t.kind === 'tw' ? !!t.past || !!t.halt : still || (t.rewound && back > 3 && !(t.lined && (lineup?.live || lineup?.ref)));
   if (t.kind !== 'tw' && t.rewound && !still && !t.scrub && back <= 3 && t.best != null) t.rewound = false;
   const known = t.kind !== 'tw' || t.cast, text = known && (behind || t.scrub) ? '-' + clockText(back) : '';
-  const tog = el.querySelector('.tog'), now = el.querySelector('.now');
   icon(tog, still ? 'play' : 'pause', still ? 'Resume' : 'Pause');
-  now.textContent = text ? text + ' Go live' : behind ? 'Go live' : 'Live'; now.disabled = false; now.classList.toggle('on', !behind); now.title = 'Jump to the newest moment';
-  gone.hidden = !behind; gone.textContent = guest() ? (still ? 'Paused by the host' : text ? text + ' behind live' : 'Rewound') : text ? text + ' Go live' : 'Go live';
-  t.bar.disabled = !known;
-  if (known && !t.scrub) { t.bar.min = Math.floor(w.start); t.bar.max = Math.ceil(w.end); t.bar.value = w.pos; }
-  t.bar.setAttribute('aria-valuetext', behind ? clockText(back) + ' behind live' : 'Live');
+  const go = text ? text + ' Go live' : 'Go live';
+  put(now, 'textContent', behind || text ? go : 'Live'); put(now, 'disabled', false); now.classList.toggle('on', !behind); put(now, 'title', 'Jump to the newest moment');
+  put(gone, 'hidden', !behind); put(gone, 'textContent', guest() ? (still ? 'Paused by the host' : text ? text + ' behind live' : 'Rewound') : go);
+  put(bar, 'disabled', !known);
+  if (known) span(t, Math.floor(w.start), w.end, w.pos, behind ? clockText(back) + ' behind live' : 'Live');
+}
+function span(t, from, to, at, text) {
+  const bar = t.bar;
+  if (!t.scrub) { put(bar, 'min', String(from)); put(bar, 'max', String(Math.ceil(to))); bar.value = at; }
+  if (bar.getAttribute('aria-valuetext') !== text) bar.setAttribute('aria-valuetext', text);
 }
 setInterval(() => { if (!document.hidden) { tiles.forEach(clock); pauseLook(); } }, 1000);
 const pauseLook = (p = allPaused()) => icon($('bPause'), p ? 'play' : 'pause', (p ? 'Resume all' : 'Pause all') + ' (Shift+Space)');
 const allPaused = () => { const c = tiles.filter(t => t.playing && t.api?.paused); return c.length > 0 && c.every(t => { try { return t.api.paused(); } catch { return false; } }); };
 
-// Signing in happens on twitch.tv. This page only receives a key that can look up public information.
 const here = () => location.origin + location.pathname;
 function twitchBox() {
   const on = !!token();
@@ -424,7 +432,7 @@ $('twGo').onclick = () => {
   location.href = 'https://id.twitch.tv/oauth2/authorize?' + new URLSearchParams({ client_id: id, redirect_uri: here(), response_type: 'token', scope: 'user:read:follows', state });
 };
 $('twOut').onclick = () => { fetch('https://id.twitch.tv/oauth2/revoke', { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ client_id: clientId(), token: token() }) }).catch(() => {}); store.set('twToken', ''); twitchBox(); };
-function backFromTwitch() {                                 // returns the set of streams that was open before signing in
+function backFromTwitch() {
   const a = store.get('twAuth', null), h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
   if (!a || !(h.has('access_token') || q.has('error'))) return null;
   store.set('twAuth', null);
@@ -434,11 +442,11 @@ function backFromTwitch() {                                 // returns the set o
   return a.hash;
 }
 
-/* ---------- Background ---------- */
+/* Background */
 const THEMES = [['Dusk', '#2a2b3d'], ['Graphite', '#26272a'], ['Lagoon', '#173b40'], ['Moss', '#2f3a2a'], ['Plum', '#40263a'], ['Fog', '#dcdfe4']];
 const look = Object.assign({ bg: THEMES[0][1], dim: 45, blur: 0, url: '', file: false }, store.get('look', {}));
 const lum = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= .04 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [.2126, .7152, .0722][i], 0);
-const shelf = mode => new Promise((ok, no) => {              // the picture itself is kept in this browser
+const shelf = mode => new Promise((ok, no) => {
   const q = indexedDB.open('mv', 1);
   q.onupgradeneeded = () => q.result.createObjectStore('bg');
   q.onerror = () => no(q.error); q.onsuccess = () => ok(q.result.transaction('bg', mode).objectStore('bg'));
@@ -464,7 +472,7 @@ $('gPick').onclick = () => $('gFile').click();
 $('gFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
-  try {                                                      // shrink big photos so they cost nothing while streams play
+  try {
     const m = await createImageBitmap(f), k = Math.min(1, 2560 / Math.max(m.width, m.height)), c = document.createElement('canvas');
     c.width = m.width * k; c.height = m.height * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height);
     const b = await new Promise(ok => c.toBlob(ok, 'image/webp', .88));
@@ -482,9 +490,7 @@ $('gOff').onclick = async () => { look.url = ''; look.file = false; dress(); try
 dress();
 if (look.file) (async () => { try { const b = await wait((await shelf('readonly')).get('pic')); if (b) picture = URL.createObjectURL(b); else look.file = false; } catch { look.file = false; } dress(); })();
 
-/* ---------- Volume booster ----------
-   Sound inside YouTube's and Twitch's players is out of a page's reach. The small companion extension sits inside those players and
-   turns the sound up when this page asks. Without it, volume stops at 100%. */
+/* Volume booster */
 const inner = t => t.fit.querySelector('iframe')?.contentWindow;
 const whisper = (t, m) => { const f = t.fit.querySelector('iframe'); try { f?.contentWindow.postMessage(m, new URL(f.src).origin); } catch {} };
 let booster = false;
@@ -503,9 +509,9 @@ function boostLook() {
 }
 boostLook();
 
-/* ---------- Sound and quality ---------- */
+/* Sound and quality */
 function sound(t) { volume(t); boost(t); try { t.api?.volume(Math.min(100, t.vol)); t.api?.mute(t.muted || !awake()); } catch {} }
-// Browsers only allow sound after the first click or key press on a page. Until then streams play silently
+// Browsers block sound until the first click or key press on the page
 const awake = () => navigator.userActivation?.hasBeenActive ?? touched;
 let touched = false, silent = true, hinted = false;
 function wake() {
@@ -513,7 +519,6 @@ function wake() {
   if (silent && awake()) { silent = false; tiles.forEach(sound); }
 }
 for (const e of ['pointerup', 'keydown']) addEventListener(e, () => setTimeout(wake), true);
-// While one stream is large the others are muted (t.auto), and get their sound back in the grid. What a person mutes stays muted
 let heard = null;
 function mix() {
   const f = opt.solo ? focus : null;
@@ -527,23 +532,22 @@ function mix() {
 }
 function setMuted(t, m) {
   t.muted = m; t.auto = false;
-  if (t.api) sound(t); else if (t.kind === 'kick') mount(t);   // Kick has no remote control, only a start setting
+  if (t.api) sound(t); else if (t.kind === 'kick') mount(t);
   paint();
 }
-// Every quality change costs a moment of blur, twice: going down and coming back. So a stream is only lowered once it has stayed small for a
-// while, and quick swaps between streams change nothing. The grid counts as large.
+// Changing quality blurs the picture, so a stream is only lowered after it has been small for a while
 const LOWER_AFTER = 10000;
 let lowerTimer;
 const lowered = t => opt.small !== 'keep' && t.smallAt != null && Date.now() - t.smallAt >= LOWER_AFTER;
-function quality(t) { if (t.playing) try { t.api?.small?.(lowered(t) ? +opt.small : 0); } catch {} }
-function sizes() {                                          // notes which streams just became small, and checks back when the wait is over
+function quality(t) { if (t.playing) try { const all = +opt.quality || 0, sm = lowered(t) ? +opt.small : 0; t.api?.small?.(all && sm ? Math.min(all, sm) : all || sm); } catch {} }
+function sizes() {
   for (const t of tiles) if (!focus || t === focus) t.smallAt = null; else t.smallAt ??= Date.now();
   clearTimeout(lowerTimer);
   const next = opt.small === 'keep' ? [] : tiles.filter(t => t.smallAt != null && !lowered(t)).map(t => t.smallAt + LOWER_AFTER - Date.now());
   if (next.length) lowerTimer = setTimeout(() => { layout(); tiles.forEach(quality); sizes(); }, Math.min(...next) + 50);
 }
 
-/* ---------- Tiles ---------- */
+/* Tiles */
 const I = {
   plus: '<path d="M12 5v14M5 12h14"/>', focus: '<rect x="3" y="5" width="12" height="14" rx="2"/><path d="M19 5h2M19 12h2M19 19h2"/>', side: '<path d="M7 7h13l-3-3M17 17H4l3 3"/>',
   pause: '<path d="M9 5v14M15 5v14"/>', play: '<path d="M7 4.5v15l12-7.5z"/>', back: '<path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5"/><path d="M10 9.5v5M13.2 9.5h1.6v5h-1.6z"/>', live: '<path d="M5 5l9 7-9 7zM18 5v14"/>',
@@ -553,10 +557,13 @@ const I = {
   gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   off: '<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>', on: '<path d="M4 9v6h4l5 4V5L8 9zM17 9q3 3 0 6M20 6q5 6 0 12"/>',
   big: '<path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6"/>', grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
-  hand: '<path d="M5 3l14 8-6 2-3 6z"/>', re: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>'
+  re: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>'
 };
 const svg = i => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[i]}</svg>`;
-function icon(b, i, label) { if (b.dataset.i !== i || !b.querySelector('svg')) { b.querySelector('svg')?.remove(); b.insertAdjacentHTML('afterbegin', svg(i)); b.dataset.i = i; } if (label) { b.title = label; b.setAttribute('aria-label', label); } }
+function icon(b, i, label, of) {
+  if (b.dataset.i !== i || !b.querySelector('svg')) { b.querySelector('svg')?.remove(); b.insertAdjacentHTML('afterbegin', svg(i)); b.dataset.i = i; }
+  if (label) { const full = of ? `${label}: ${of}` : label; put(b, 'title', label); if (b.getAttribute('aria-label') !== full) b.setAttribute('aria-label', full); }
+}
 function make(info) {
   const t = { ...info, id: ++seq, sid: crypto.randomUUID?.() || String(Math.random()), muted: !!(opt.solo && focus), auto: !!(opt.solo && focus), vol: 80, playing: false };
   const el = t.el = document.createElement('article');
@@ -565,7 +572,7 @@ function make(info) {
   el.innerHTML = `<div class="fit"></div><div class="strip" draggable="true"><b></b><pre class="stats" hidden></pre>
     <div class="time" hidden><button type="button" class="tog q"></button><button type="button" class="b30 q" title="Back 30 seconds">-30</button><button type="button" class="b10 q" title="Back 10 seconds">-10</button><input class="q" type="range" step="1" aria-label="Position in the stream"><button type="button" class="fwd q" title="Forward 10 seconds">+10</button><button type="button" class="now"></button></div>
     <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q" hidden></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}${key('mute', 'on')}</div>`;
-  { const n = document.createElement('div'); n.className = 'note'; n.hidden = true; if (t.kind.startsWith('tw')) el.querySelector('b').after(n); else el.append(n); }   // even a message on top would pause Twitch
+  { const n = document.createElement('div'); n.className = 'note'; n.hidden = true; if (t.kind.startsWith('tw')) el.querySelector('b').after(n); else el.append(n); }  // a note over the player would pause Twitch
   t.fit = el.querySelector('.fit'); t.noteEl = el.querySelector('.note'); t.range = el.querySelector('.vol');
   t.k = Object.fromEntries([...el.querySelectorAll('[data-k]')].map(b => [b.dataset.k, b]));
   t.range.oninput = () => { t.vol = +t.range.value; if (t.muted && t.vol) setMuted(t, false); else sound(t); };
@@ -580,9 +587,10 @@ function make(info) {
   q('.now').onclick = () => goLive(t);
   bar.oninput = () => { t.scrub = true; clock(t); };
   bar.onchange = () => { t.scrub = false; seek(t, +bar.value); };
-  const strip = el.querySelector('.strip');
+  const strip = t.strip = el.querySelector('.strip');
+  t.ui = { time: q('.time'), gone: q('.gone'), tog: q('.tog'), now: q('.now') };
   strip.onclick = e => { if (!e.target.closest('button,input,a') && t !== focus) setFocus(t); };
-  for (const x of [t.range, bar]) { x.onpointerdown = () => { strip.draggable = false; }; x.onpointerup = x.onpointercancel = () => { strip.draggable = true; }; }   // moving a slider must not drag the tile
+  for (const x of [t.range, bar]) { x.onpointerdown = () => { strip.draggable = false; }; x.onpointerup = x.onpointercancel = () => { strip.draggable = true; }; }
   strip.ondragstart = e => { if (e.target !== strip || guest()) return e.preventDefault(); drag = t; e.dataTransfer.setData('text/x-tile', t.id); e.dataTransfer.effectAllowed = 'move'; setTimeout(() => stage.classList.add('busy')); };
   strip.ondragend = () => { drag = null; stage.classList.remove('busy'); };
   el.ondragover = e => { if (drag && drag !== t) { e.preventDefault(); el.classList.add('drop'); } };
@@ -592,7 +600,7 @@ function make(info) {
     if (!drag || drag === t) return;
     e.preventDefault(); e.stopPropagation();
     const a = tiles.indexOf(drag), b = tiles.indexOf(t);
-    [tiles[a], tiles[b]] = [t, drag];                       // order changes, DOM does not: nothing reloads
+    [tiles[a], tiles[b]] = [t, drag];  // the DOM stays the same: moving an iframe reloads it
     if (focus === t) focus = drag; else if (focus === drag) focus = t;
     changed();
   };
@@ -606,7 +614,7 @@ function name(t, s) {
   t.el.setAttribute('aria-label', t.label);
 }
 function popup(url, w = 420, h = 720, x, y) {
-  x ??= screenX + Math.max(0, outerWidth - w - 24); y ??= screenY + 70;      // over this window, not on another screen
+  x ??= screenX + Math.max(0, outerWidth - w - 24); y ??= screenY + 70;
   const p = window.open('', '_blank', `popup,width=${Math.round(w)},height=${Math.round(h)},left=${Math.round(x)},top=${Math.round(y)}`);
   if (p) { p.opener = null; p.location.replace(url); p.focus(); return; }
   toast('Your browser blocked the new window. Allow pop-ups for this site, or use a tab.', 'Open in a tab', () => { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.click(); });
@@ -655,8 +663,7 @@ function setFocus(t) {
   changed();
 }
 
-/* ---------- Layout ---------- */
-// Every tile is a 16:9 picture with a bar of controls above it. Largest ones that fit n items in w × h
+/* Layout */
 function pack(n, w, h) {
   let best = { tw: 0 };
   for (let c = 1; c <= n; c++) {
@@ -674,20 +681,19 @@ function place(n, x, y, w, h) {
   }
   return out;
 }
-// rail: share of the width for the small streams, or null to size the stack exactly as tall as the large stream
 function arrange(n, big, W, H, side, rail) {
-  const PX = W < 700 ? 8 : 12, PB = W < 700 ? 8 : 12;       // breathing room; the top row already gives some above
+  const PX = W < 700 ? 8 : 12, PB = W < 700 ? 8 : 12;
   W -= PX * 2; H -= PB;
   const out = (rects, grip) => ({ rects: rects.map(([x, y, w, h]) => [x + PX, y, w, h]), grip: grip == null ? null : grip + PX });
   if (n < 2) return out(n ? place(1, 0, 0, W, H) : []);
   if (big < 0) return out(place(n, 0, 0, W, H));
   let main, rest, grip = null;
-  if (W < H * 1.1) {                                        // portrait: large on top, the rest below
+  if (W < H * 1.1) {
     const mh = Math.min(W * 9 / 16 + BAR, H * .7), mw = (mh - BAR) * 16 / 9;
     main = [(W - mw) / 2, 0, mw, mh]; rest = place(n - 1, 0, mh + GAP, W, H - mh - GAP);
   } else {
     const m = n - 1; let mw, mh, rw, col = m > 5 ? 2 : 1, rows = Math.ceil(m / col);
-    if (rail == null && m > 1) {                            // height h satisfies: main 16:9 + gap + stack of the same height = width
+    if (rail == null && m > 1) {
       const share = h => ((h - GAP * (rows - 1)) / rows - BAR) * 16 / 9 * col + GAP * (col - 1);
       mh = Math.min(H, (W - GAP * col + 16 / 9 * (BAR + col * (GAP * (rows - 1) / rows + BAR))) / (16 / 9 * (1 + col / rows)));
       mw = (mh - BAR) * 16 / 9; rw = share(mh);
@@ -705,7 +711,6 @@ function arrange(n, big, W, H, side, rail) {
 }
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
 let base = null, baseN = 0, settle;
-// hold = the stage is still being resized: only scale for now, resize the players once it stops
 function layout(animate, hold) {
   clearTimeout(settle);
   if (hold && base) settle = setTimeout(layout, 250);
@@ -717,21 +722,20 @@ function layout(animate, hold) {
   }
   tiles.forEach((t, i) => {
     const r = rects[i].map(Math.round), [x, y, w, h] = r, o = t.r, s = t.el.style;
-    // The player gets the size of its tile, so its own buttons keep their normal size. Players also choose quality by size, so a small one is given
-    // more pixels per point, like a sharp phone screen: as many pixels as the large one has (zoom up, then scale down)
-    const tw = t.kind.startsWith('tw'), ph = h - BAR, [mw, mh] = tw ? [400, 300] : [200, 200];   // smallest sizes Twitch and YouTube allow
+    // Players choose quality from their size in device pixels. Small ones keep their real size, for readable buttons, but get a higher pixel ratio
+    const tw = t.kind.startsWith('tw'), ph = h - BAR, [mw, mh] = tw ? [400, 300] : [200, 200];  // minimum sizes set by Twitch and YouTube
     const up = Math.max(1, mw / w, mh / ph), [fw, fh] = hold && t.size ? t.size : [Math.round(w * up), Math.round(ph * up)];
-    const z = tw || lowered(t) ? 1 : +Math.max(1, base[0] / fw).toFixed(3), id = [...r, fw, fh, z].join();
+    const aim = +opt.quality ? +opt.quality / fh / (window.devicePixelRatio || 1) : Math.max(1, base[0] / fw);
+    const z = tw ? 1 : +Math.max(.3, Math.min(10, lowered(t) ? Math.min(1, aim) : aim)).toFixed(3), id = [...r, fw, fh, z].join();
     if (t.at === id) return;
     t.at = id; t.size = [fw, fh];
-    t.covered = Date.now();                                  // Twitch can lose sight of a player for an instant while it moves: start it again
+    t.covered = Date.now();
     s.left = x + 'px'; s.top = y + 'px'; s.width = w + 'px'; s.height = h + 'px';
     const k = Math.min(w / fw, ph / fh), dx = (w - fw * k) / 2, dy = BAR + (ph - fh * k) / 2, f = t.fit.style;
     f.width = fw + 'px'; f.height = fh + 'px';
-    if (tw) { f.zoom = k; f.left = dx / k + 'px'; f.top = dy / k + 'px'; }   // Twitch pauses players shrunk by a transform, but accepts zoom
+    if (tw) { f.zoom = k; f.left = dx / k + 'px'; f.top = dy / k + 'px'; }  // Twitch pauses players scaled with a transform
     else { f.zoom = z; f.transform = `translate(${dx / z}px,${dy / z}px) scale(${Math.abs(k / z - 1) < .005 ? 1 : k / z})`; }
     t.el.classList.toggle('wide', w >= 760); t.el.classList.toggle('mid', w < 620); t.el.classList.toggle('slim', w < 480); t.el.classList.toggle('tiny', w < 330);
-    // One resize, then a GPU-only slide from the old place
     if (animate && !tiles.some(t => t.kind.startsWith('tw')) && o && o.join() !== r.join() && !calm.matches) t.el.animate([{ transform: `translate(${o[0] - x}px,${o[1] - y}px) scale(${o[2] / w},${o[3] / h})` }, { transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
     t.r = r;
   });
@@ -740,15 +744,13 @@ function layout(animate, hold) {
 }
 function paint() {
   for (const t of tiles) {
-    const lab = (b, s) => { b.title = s; b.setAttribute('aria-label', `${s}: ${t.label}`); };
-    lab(t.k.mute, t.kind === 'kick' ? (t.muted ? 'Unmute (reloads)' : 'Mute (reloads)') : t.muted ? 'Unmute' : 'Mute');
-    lab(t.k.big, t === focus ? 'Back to grid' : 'Make large');
+    const lab = (b, s) => { const full = `${s}: ${t.label}`; put(b, 'title', s); if (b.getAttribute('aria-label') !== full) b.setAttribute('aria-label', full); };
+    icon(t.k.mute, t.muted ? 'off' : 'on', (t.muted ? 'Unmute' : 'Mute') + (t.kind === 'kick' ? ' (reloads)' : ''), t.label);
+    icon(t.k.big, t === focus ? 'grid' : 'big', t === focus ? 'Back to grid' : 'Make large', t.label);
     lab(t.k.re, 'Reload'); lab(t.k.del, 'Remove'); lab(t.range, 'Volume');
-    t.k.mute.firstChild.innerHTML = t.muted ? I.off : I.on;
-    t.k.big.firstChild.innerHTML = t === focus ? I.grid : I.big;
     t.k.mute.hidden = t.range.hidden = !t.api; if (t.kind === 'kick') t.k.mute.hidden = false;
     t.k.big.hidden = tiles.length < 2;
-    t.el.querySelector('.strip').title = tiles.length > 1 && !(t === focus) ? 'Click to make large, drag to swap' : '';
+    put(t.strip, 'title', tiles.length > 1 && t !== focus ? 'Click to make large, drag to swap' : '');
   }
   $('empty').hidden = tiles.length > 0;
   { const m = tiles.some(t => !t.muted), b = $('bMute'); icon(b, m ? 'off' : 'on'); b.lastChild.textContent = m ? 'Mute all' : 'Unmute all'; }
@@ -758,11 +760,10 @@ function paint() {
   $('bChat').setAttribute('aria-pressed', opt.chat); $('bChat').querySelector('.badge')?.remove();
   if (unread && !opt.chat) { const n = document.createElement('span'); n.className = 'badge'; n.textContent = unread; $('bChat').append(n); }
   $('bHost').querySelector('.t').textContent = net ? 'Session' : 'Watch together'; $('bHost').setAttribute('aria-pressed', !!net);
-  document.body.classList.toggle('guest', guest()); document.body.classList.toggle('home', !tiles.length);
+  document.body.classList.toggle('guest', guest()); document.body.classList.toggle('tw', tiles.some(t => t.kind.startsWith('tw'))); document.body.classList.toggle('home', !tiles.length);
   $('url').placeholder = guest() ? 'Suggest a link to the host' : 'Add a link'; $('hUrl').placeholder = guest() ? 'Suggest a link to the host' : 'Paste a YouTube or Twitch link';
-  $('oSolo').checked = opt.solo; $('oEdge').checked = opt.edge; $('oSmall').value = opt.small; $('oStats').checked = opt.stats; $('deco').hidden = !opt.stats;
+  $('oSolo').checked = opt.solo; $('oEdge').checked = opt.edge; $('oSmall').value = opt.small; $('oQual').value = opt.quality; $('oStats').checked = opt.stats; $('deco').hidden = !opt.stats;
 }
-// One tab per stream. A chat loads when first opened and then stays loaded, so switching tabs keeps your draft
 const rooms = new Map(); let tab = null, tabFor = null;
 function room(t) {
   if (t.kind === 'tw') return { src: `https://www.twitch.tv/embed/${t.ref}/chat?darkpopout&parent=${HOST}`, pop: `https://www.twitch.tv/popout/${t.ref}/chat?popout=`, site: 'https://www.twitch.tv/login' };
@@ -771,7 +772,7 @@ function room(t) {
   return null;
 }
 let shownTab = null;
-function arrows() {                                         // only scroll the row of tabs, never switch chat
+function arrows() {
   const r = $('tabs'), more = r.scrollWidth - r.clientWidth, end = r.scrollLeft >= more - 2;
   $('tPrev').hidden = $('tNext').hidden = r.scrollWidth <= r.clientWidth + ($('tPrev').hidden ? 0 : 60);
   $('tPrev').disabled = r.scrollLeft <= 2; $('tNext').disabled = end;
@@ -781,9 +782,9 @@ $('tabs').onwheel = e => { if (!e.deltaX && e.deltaY) { e.preventDefault(); $('t
 for (const [id, d] of [['tPrev', -1], ['tNext', 1]]) $(id).onclick = () => $('tabs').scrollBy({ left: d * $('tabs').clientWidth * .75, behavior: calm.matches ? 'auto' : 'smooth' });
 new ResizeObserver(arrows).observe($('chat'));
 $('cWhy').onclick = () => { const h = $('cHelp'); h.hidden = !h.hidden; $('cWhy').setAttribute('aria-expanded', !h.hidden); };
-const beside = new Set();                                   // chats on screen when several are shown
+const beside = new Set();
 const SPLIT = 4, onScreen = t => opt.chat && (opt.split ? beside.has(t) : tab === t);
-function bring(t) {                                         // put a chat on screen
+function bring(t) {
   tab = t;
   if (opt.split) { beside.delete(t); beside.add(t); while (beside.size > SPLIT) beside.delete(beside.values().next().value); }
 }
@@ -799,9 +800,11 @@ function roomFor(t) {
   el.append(c); return el;
 }
 function chat() {
-  const all = opt.chat ? [...(net ? [SES] : []), ...tiles.filter(room)] : [], big = focus || tiles[0];
-  for (const t of beside) if (opt.chat && !all.includes(t)) beside.delete(t);
-  if (big !== tabFor && tab !== SES && all.includes(big)) { tabFor = big; if (!opt.split) tab = big; }   // follows the large stream until you pick another tab
+  $('chat').hidden = !opt.chat;
+  if (!opt.chat) { for (const el of rooms.values()) el.remove(); return rooms.clear(); }
+  const all = [...(net ? [SES] : []), ...tiles.filter(room)], big = focus || tiles[0];
+  for (const t of beside) if (!all.includes(t)) beside.delete(t);
+  if (big !== tabFor && tab !== SES && all.includes(big)) { tabFor = big; if (!opt.split) tab = big; }
   if (!all.includes(tab)) tab = [...beside].pop() || all[0] || null;
   if (opt.split && tab && !beside.size) for (const t of [tab, ...all.filter(t => t !== tab)].slice(0, 3)) beside.add(t);
   if (opt.split && tab && !beside.has(tab)) tab = [...beside].pop();
@@ -814,11 +817,10 @@ function chat() {
   row.replaceChildren(...all.map(t => {
     const b = document.createElement('button'), on = shown.includes(t); b.type = 'button'; b.setAttribute('role', 'tab');
     b.title = t === SES ? 'Session' + (unread && !on ? ` (${unread})` : '') : t.label;
-    // titles often start with a red dot, which says nothing here
     b.textContent = b.title.replace(/^[\p{Extended_Pictographic}\uFE0F\s]+(?=\S)/u, '');
     b.setAttribute('aria-selected', on);
     b.onclick = () => {
-      if (split && on && beside.size > 1) { beside.delete(t); if (tab === t) tab = [...beside].pop(); }   // with several chats, a tab switches its chat on and off
+      if (split && on && beside.size > 1) { beside.delete(t); if (tab === t) tab = [...beside].pop(); }
       else if (!(split && on)) bring(t);
       chat();
     };
@@ -850,70 +852,102 @@ function changed() {
   store.set('opt', opt);
 }
 
-/* ---------- Line up streams of the same event ----------
-   Every position is turned into a clock time: "what is on screen now happened at ...". Twitch recordings know when they began, and a
-   YouTube live is measured from its live edge. All chosen streams are then kept on the same clock time. Streamers' own delays differ by a
-   few seconds and nobody publishes them, so the last bit is a trim that a person sets by watching one shared moment. */
-let lineup = null;                                          // { e: clock time at `at`, at, still, ref }
+/* Line up streams of the same event */
+let lineup = null;  // { e: clock time at `at`, at, still, ref }
 const picked = new Set(), clockNow = () => Date.now() / 1000;
 const eventNow = () => lineup.still ? lineup.e : lineup.e + (Date.now() - lineup.at) / 1000;
 const canLine = t => t.playing && t.api?.where && t.api.paused;
-const liveClock = t => clockNow() - (t.lag || 5);           // Twitch live has no position, only a delay
-function epoch(t) {                                         // clock time of position 0
+const liveClock = t => clockNow() - (t.lag || 5);
+function epoch(t) {
   const w = t.api.where();
   if (t.kind === 'tw') return t.cast.t0 / 1000;
-  if (t.isLive) return Math.min(...tiles.filter(o => o.isLive && o.zero != null && work(o) === work(t)).map(o => o.zero));   // the same live opened twice shares one clock
+  if (t.isLive) return Math.min(...tiles.filter(o => o.isLive && o.zero != null && work(o) === work(t)).map(o => o.zero));
   return null;
 }
-const work = t => t.kind.startsWith('yt') ? 'yt:' + (t.kind === 'yt' ? t.ref : t.room || t.sid) : t.kind + ':' + t.ref;   // which video this is
+const work = t => t.kind.startsWith('yt') ? 'yt:' + (t.kind === 'yt' ? t.ref : t.room || t.sid) : t.kind + ':' + t.ref;
+const lead = t => Math.min(t.best || 4, 20);
+const edge = t => t.isLive && t.kind !== 'tw' ? epoch(t) + t.api.where().end - lead(t) : t.kind === 'tw' ? clockNow() - 45 : Infinity;
 async function lineStart(taped0) {
   const list = tiles.filter(t => picked.has(t) && canLine(t));
   if (list.length < 2) return toast('Pick at least two streams that are playing.');
   const near = list.filter(t => t.kind === 'tw' && !t.past);
   const shown = t => t.kind === 'tw' && !t.past ? liveClock(t) : t.isLive ? epoch(t) + t.api.where().pos : Infinity;
-  // One Twitch live can stay live if it is the slowest, because the others can wait for it. Otherwise Twitch needs its recordings
-  let ref = taped0 !== true && near.length === 1 && list.every(t => shown(t) >= shown(near[0]) - 1) ? near[0] : null;
+  // A Twitch live cannot be delayed, so it stays live only if it is the furthest behind
+  let ref = taped0 !== true && near.length === 1 && list.every(t => t === near[0] || Math.max(shown(t), edge(t)) >= shown(near[0]) - 1) ? near[0] : null;
   if (!ref) for (const t of near) if (!await ready(t)) { picked.delete(t); lineShow(); if (picked.size < 2) return; }
   const set = tiles.filter(t => picked.has(t) && canLine(t)); if (set.length < 2) return;
   const taped = !ref && set.some(t => t.kind === 'tw' && !t.past);
-  const e = ref ? liveClock(ref) : Math.min(taped ? clockNow() - 100 : clockNow(), ...set.map(shown).filter(isFinite));
-  const first = new Map();                                  // the same video opened twice: all copies follow the first one, or the large one
-  if (focus && set.includes(focus)) first.set(work(focus), focus);
-  for (const t of set) if (!first.has(work(t))) first.set(work(t), t);
-  const starts = new Map([...first].map(([k, t]) => [k, t.isLive || t.kind === 'tw' ? null : e - t.api.where().pos]));
+  const trimOf = t => t.isLive || t.kind === 'tw' ? t.trim || 0 : 0, clocks = set.map(t => shown(t) - trimOf(t)).filter(isFinite);
+  if (ref?.trim) { for (const t of set) if (t !== ref) t.trim = +((t.trim || 0) - ref.trim).toFixed(2); ref.trim = 0; }
+  const e = ref ? liveClock(ref) : clocks.length ? Math.min(taped ? clockNow() - 100 : clockNow(), Math.max(...clocks), ...set.map(t => edge(t) - trimOf(t))) : clockNow();
+  const starts = new Map();
+  for (const t of set) if (!t.isLive && t.kind !== 'tw') starts.set(work(t), Math.min(starts.get(work(t)) ?? Infinity, e - t.api.where().pos));
+  let jumped = false;
   for (const t of set) {
-    t.epoch = t === ref ? null : epoch(t) ?? starts.get(work(t));    // different plain videos have no shared clock: they start from where they are now
+    t.epoch = t === ref ? null : epoch(t) ?? starts.get(work(t));
     t.trim ||= 0; if (!t.isLive && t.kind !== 'tw') t.trim = 0; t.rewound = true; t.fast = false; t.hold = 0; t.fixes = 0; t.lined = true;
     if (t.kind === 'tw' && t !== ref && !t.past) { t.api.seek(e + t.trim - t.epoch); t.hold = Date.now() + 6000; }
     if (t.api.paused()) t.api.play();
+    if (t.isLive && t.kind !== 'tw' && shown(t) - t.trim < e - 1.5 && edge(t) - t.trim - e < 8) { t.api.live(); jumped = true; }
   }
   lineup = { e: isFinite(e) ? e : clockNow(), at: Date.now(), still: false, ref, grace: Date.now() + 3000 };
+  if (jumped && !ref) lineSettle();
+  if (taped) toast('Twitch can only wait for the others in its recording, so this group plays about a minute and a half behind live.');
   lineShow(); poke();
 }
+// Players land at different distances from live. Hold everyone to the one furthest back
+function lineSettle() { lineup.settle = Date.now() + 3000; lineup.waited = 0; lineup.still = false; lineup.grace = Date.now() + 6000; }
+function lineSettled(set) {
+  const on = set.filter(t => t.isLive && t.kind !== 'tw');
+  if (on.some(t => !t.api.moving()) && lineup.waited++ < 8) { lineup.settle = Date.now() + 700; return; }
+  lineup.settle = 0; lineup.grace = Date.now() + 1500;
+  const at = on.filter(t => t.api.moving()).map(t => (t.epoch = epoch(t)) + t.api.where().pos - t.trim);
+  if (at.length) { lineup.e = Math.min(...at, ...set.filter(t => t.kind === 'tw').map(t => edge(t) - t.trim)); lineup.at = Date.now(); }
+  for (const t of on) { t.hold = 0; t.nudge = null; t.rewound = false; const gap = t.api.where().end - t.api.where().pos; if (t.best == null || gap < t.best) t.best = Math.max(0, gap); }
+  lineup.live = true; poke();
+}
+async function lineLive() {
+  const set = tiles.filter(t => t.lined), tw = set.filter(t => t.kind === 'tw'), on = set.filter(t => t.isLive);
+  if (!on.length) return;
+  if (lineup.ref) return toast('These streams are already as live as they can be together.');
+  if (tw.length === 1) {
+    lineStop(); tw[0].api.live(); for (const t of on) if (t !== tw[0]) { relearn(t); t.api.live(); }
+    const mine = lining = {};
+    for (let i = 0; i < 40 && lining === mine && (tw[0].past || tw[0].lag == null || on.some(t => !t.api?.moving())); i++) { await new Promise(r => setTimeout(r, 250)); chase(tw[0]); }
+    for (const t of on) if (t !== tw[0]) t.best = Math.max(0, t.api.gap?.() ?? 4);
+    if (lining === mine && !lineup) { picked.clear(); set.forEach(t => picked.add(t)); await lineStart(); }
+    return;
+  }
+  if (tw.length) { lineup.still = false; for (const t of set) if (t.api.paused()) t.api.play(); lineup.grace = Date.now() + 3000; return lineShift(1e6); }
+  for (const t of on) { t.nudge = null; t.api.live(); }
+  lineSettle(); lineShow(); poke();
+}
+let lining = null;
 function lineStop() { if (!lineup) return; lineup = null; heardNote = ''; for (const t of tiles) if (t.lined) { t.lined = false; t.off = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } } lineShow(); }
-function lineShift(by) {                                    // moves every lined-up stream together
+function lineShift(by) {
   let to = eventNow() + by;
   for (const t of tiles) if (t.lined && t.isLive && t.epoch != null) to = Math.min(to, (t.kind === 'tw' ? clockNow() - 45 : t.epoch + t.api.where().end - (t.best || 4)) - t.trim);
   if (lineup.ref) return toast(`${lineup.ref.label} is live on Twitch, so this group cannot move. Rewind it first, then line up again.`);
-  lineup.e = to; lineup.at = Date.now(); for (const t of tiles) if (t.lined) { t.hold = 0; t.fixes = 0; t.nudge = null; } lineTick(); poke();
+  lineup.e = to; lineup.at = Date.now(); lineup.settle = 0; lineup.live = false; for (const t of tiles) if (t.lined) { t.hold = 0; t.fixes = 0; t.nudge = null; } lineTick(); poke();
 }
 function linePause(still) {
   if (!lineup || lineup.still === still) return;
-  lineup.e = eventNow(); lineup.at = Date.now(); lineup.still = still; lineup.grace = Date.now() + 1500;
-  if (!still && lineup.ref) return lineStop();              // Twitch live cannot resume where it paused without its recording
+  lineup.e = eventNow(); lineup.at = Date.now(); lineup.settle = 0; lineup.live = false; lineup.still = still; lineup.grace = Date.now() + 1500;
+  if (!still && lineup.ref) return lineStop();
   for (const t of tiles) if (t.lined) { try { still ? t.api.pause() : t.api.play(); } catch {} t.hold = 0; } poke();
 }
 function lineTick() {
   if (!lineup) return;
   const set = tiles.filter(t => t.lined);
   if (guest() || set.length < 2) return lineStop();
+  if (lineup.settle) { if (Date.now() > lineup.settle) lineSettled(set); return; }
   if (lineup.ref && !lineup.still) { const c = liveClock(lineup.ref); if (Math.abs(c - eventNow()) > .7) { lineup.e = c; lineup.at = Date.now(); } }
   for (const t of set) {
     if (t === lineup.ref || !canLine(t)) continue;
     try {
       if (t.isLive && t.kind !== 'tw') t.epoch = epoch(t);
       const still = t.api.paused(), to = eventNow() + t.trim - t.epoch;
-      if (Date.now() > lineup.grace && still !== lineup.still) return linePause(still);        // paused or resumed in one player: all follow
+      if (Date.now() > lineup.grace && still !== lineup.still) return linePause(still);
       if (still) { if (lineup.still && Math.abs(t.api.where().pos - to) > .2 && Date.now() > t.hold) { t.hold = Date.now() + 1500; t.api.seek(to, true); } continue; }
       if (!lineup.still) steer(t, to);
     } catch {}
@@ -926,7 +960,7 @@ function nudge(t, d) {
   for (const o of tiles) { o.fixes = 0; if (o.kind.startsWith('tw')) o.hold = 0; }
   if (lineup) lineShift0(); lineShow();
 }
-const lineShift0 = () => { if (!lineup.ref) lineShift(0); };   // keeps everyone within what is already broadcast
+const lineShift0 = () => { if (!lineup.ref) { const live = lineup.live; lineShift(0); lineup.live = live; } };
 function lineShow() {
   if ($('line').hidden) return;
   for (const t of picked) if (!tiles.includes(t)) picked.delete(t);
@@ -945,10 +979,9 @@ function lineShow() {
     return li;
   }));
 }
-/* Matching by sound. The companion extension describes what each player is playing as loudness per pitch. If two streams share any sound
-   (the casters of the same tournament, the game, a voice chat, music), sliding one description along the other makes the shared part add up
-   at exactly one spot, while whatever only one of them has, like the streamer talking, cancels out. So nothing has to be separated first. */
-const HEAR = 90, REACH = 45;                                // longest listen, and largest gap searched, in seconds
+/* Matching by sound: the companion extension sends each stream's loudness in 32 pitch bands. Sliding one over the other
+   finds the offset where the shared sound, like the game or the casters, lines up */
+const HEAR = 90, REACH = 45;
 let hearing = null, heardNote = '';
 addEventListener('message', e => {
   const m = e.data?.mvHeard; if (!m || !hearing || m.id !== hearing.id) return;
@@ -956,7 +989,7 @@ addEventListener('message', e => {
   if (m.error || !(m.data instanceof Float32Array) || m.bands !== 32 || h.parts.length > 200) h.error = String(m.error || 'no sound');
   else { h.parts.push(m.data); h.zero = m.zero; h.step = m.step; }
 });
-function whiten(h) {                                        // keep only how each pitch moves against the others
+function whiten(h) {
   const B = 32, W = 12, x = new Float32Array(h.parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of h.parts) { x.set(p, o); o += p.length; }
   const F = x.length / B, y = new Float32Array(x.length);
   for (let b = 0; b < B; b++) {
@@ -968,7 +1001,7 @@ function whiten(h) {                                        // keep only how eac
     }
     const k = e / F > 1e-4 ? 1 / Math.sqrt(e / F) : 0; for (let i = 0; i < F; i++) y[i * B + b] *= k;
   }
-  for (let i = 0; i < F; i++) {                             // overall loudness is mostly the streamer's own voice: take it out
+  for (let i = 0; i < F; i++) {
     let m = 0; for (let b = 0; b < B; b++) m += y[i * B + b]; m /= B; for (let b = 0; b < B; b++) y[i * B + b] -= m;
   }
   const Q = 4, G = Math.floor(F / Q), rough = new Float32Array(G * B);
@@ -977,7 +1010,7 @@ function whiten(h) {                                        // keep only how eac
 }
 function slide(a, b, lo, hi, least) {
   const out = [];
-  for (let k = lo; k <= hi; k++) {                          // b frame i + k sounds like a frame i
+  for (let k = lo; k <= hi; k++) {
     const from = Math.max(0, -k), to = Math.min(a.F, b.F - k); let s = 0;
     if (to - from < least) { out.push(null); continue; }
     for (let i = from * 32, j = (from + k) * 32, z = to * 32; i < z; i++, j++) s += a.y[i] * b.y[j];
@@ -986,7 +1019,7 @@ function slide(a, b, lo, hi, least) {
   return out;
 }
 const peak = list => list.reduce((at, v, i) => v != null && (at < 0 || v > list[at]) ? i : at, -1);
-function compare(a, b) {                                    // how much later b plays the same sound than a, and how sure that is
+function compare(a, b) {
   if (Math.abs(a.step - b.step) > .01) return { sure: 0, lead: 0 };
   const Q = a.Q, base = (b.zero - a.zero) / a.step, mid = -Math.round(base / Q), R = Math.round(REACH * 1000 / a.step / Q);
   const s = slide(a.rough, b.rough, mid - R, mid + R, 100), at = peak(s); if (at < 0) return { sure: 0, lead: 0 };
@@ -997,7 +1030,7 @@ function compare(a, b) {                                    // how much later b 
   return { late: (c - 8 + g + part + base) * a.step / 1000, sure: (s[at] - mean) / dev, lead: (s[at] - mean) / Math.max(1e-6, next - mean) };
 }
 const breathe = () => new Promise(r => setTimeout(r));
-async function placeBySound(got, root) {                    // start from one stream, keep attaching whichever other one matches best with any already placed
+async function placeBySound(got, root) {
   const ear = new Map(); for (const [t, h] of got) if (!h.error && h.parts.length > 5) { ear.set(t, whiten(h)); await breathe(); }
   const placed = new Map(); if (ear.size) placed.set(ear.has(root) ? root : [...ear.keys()][0], 0);
   const known = new Map();
@@ -1005,7 +1038,7 @@ async function placeBySound(got, root) {                    // start from one st
     let best = null;
     for (const a of placed.keys()) for (const b of ear.keys()) if (!placed.has(b)) {
       const k = a.id + ':' + b.id; if (!known.has(k)) { known.set(k, compare(ear.get(a), ear.get(b))); await breathe(); }
-      const m = known.get(k); if (m.sure > 8.5 && m.lead > 2.2 && (!best || m.sure > best.m.sure)) best = { a, b, m };   // unrelated streams stay under 5 and 1.6
+      const m = known.get(k); if (m.sure > 8.5 && m.lead > 2.2 && (!best || m.sure > best.m.sure)) best = { a, b, m };  // unrelated streams stay under 5 and 1.6
     }
     if (!best) return placed;
     placed.set(best.b, placed.get(best.a) + best.m.late);
@@ -1016,7 +1049,6 @@ async function matchSound() {
   if (lineup.still) return toast('Resume the streams first.');
   if (!set.every(t => t.ears)) return toast('Every lined-up stream needs the companion extension. Reload the page if you just installed it.');
   const mine = lineup; heardNote = 'Waiting for the streams to settle…'; lineHead(); $('lEar').disabled = true;
-  // Streams still catching up play faster or slower than normal, which would throw the comparison off
   for (let i = 0; i < 60 && lineup === mine && set.some(t => t !== mine.ref && (t.nudge || Math.abs(t.off ?? 9) > .6)); i++) await new Promise(r => setTimeout(r, 250));
   if (lineup !== mine) return; heardNote = '';
   const got = new Map(set.map(t => [t, { parts: [] }])), root = mine.ref || (focus && got.has(focus) ? focus : set[0]);
@@ -1024,7 +1056,7 @@ async function matchSound() {
   for (const t of set) whisper(t, { mvListen: { seconds: HEAR, id: hearing.id } });
   lineShow();
   let placed = new Map();
-  for (const stopAt of [20, 32, 45, 60, 75, HEAR + 1]) {    // stop as soon as every stream is placed
+  for (const stopAt of [20, 32, 45, 60, 75, HEAR + 1]) {
     while (lineup === mine && !lineup.still && Date.now() - hearing.from < stopAt * 1000) { await new Promise(r => setTimeout(r, 250)); lineHead(); }
     if (lineup !== mine || lineup.still) break;
     placed = await placeBySound(got, root); hearing.found = placed.size;
@@ -1034,9 +1066,8 @@ async function matchSound() {
   const errors = [...got.values()].filter(h => h.error).length; hearing = null;
   if (lineup !== mine) return lineShow();
   if (placed.size > 1) {
-    for (const [t, late] of placed) if (late) t.trim = Math.round(((t.trim || 0) + late) * 100) / 100;     // plays it late, so move it later
+    for (const [t, late] of placed) if (late) t.trim = Math.round(((t.trim || 0) + late) * 100) / 100;
     for (const t of set) { t.fixes = 0; t.nudge = null; t.hold = 0; }
-    // A Twitch live cannot wait for a stream that is further behind, so in that case everyone moves back using Twitch's recording
     if (lineup.ref && set.some(t => t !== lineup.ref && t.isLive && eventNow() + t.trim > t.epoch + t.api.where().end - (t.best || 4))) { lineStop(); await lineStart(true); if (!lineup) return; }
     else lineShift0();
   }
@@ -1049,24 +1080,26 @@ const lineHead = () => { $('lHint').textContent = hearing ? `Listening for sound
 $('lEar').onclick = matchSound;
 $('bLine').onclick = () => { $('line').hidden = false; if (!lineup && picked.size < 2) tiles.filter(canLine).forEach(t => picked.add(t)); lineShow(); };
 $('lNo').onclick = () => { $('line').hidden = true; };
+{
+  const p = $('line'), h = p.querySelector('header'); let from = null;
+  h.onpointerdown = e => { if (e.target.closest('button') || innerWidth < 900) return; const r = p.getBoundingClientRect(); from = [e.clientX - r.left, e.clientY - r.top]; h.setPointerCapture(e.pointerId); stage.classList.add('busy'); };
+  h.onpointermove = e => { if (from) Object.assign(p.style, { right: 'auto', bottom: 'auto', left: Math.max(4, Math.min(innerWidth - p.offsetWidth - 4, e.clientX - from[0])) + 'px', top: Math.max(4, Math.min(innerHeight - 60, e.clientY - from[1])) + 'px' }); };
+  h.onlostpointercapture = () => { from = null; stage.classList.remove('busy'); };
+  addEventListener('resize', () => p.removeAttribute('style'));
+}
 $('lGo').onclick = () => lineup ? lineStop() : lineStart();
 
-/* ---------- Sessions: watch together ----------
-   The host's browser is the centre: it owns the list of streams and where each one is,
-   and guests follow. Focus, layout, volume and quality never leave the viewer's own browser.
-   With a rooms address in config.js, everything passes through that server and nobody sees anybody's IP address. Without one, browsers
-   connect to each other directly, introduced by the public PeerJS service (PEER holds its options). */
+/* Sessions */
 const PEER = {};
 const SES = { label: 'Session' }, ROOM = 30, KINDS = /^(yt|ytlist|ytlive|tw|twvod|twclip|kick|frame)$/;
-let net = null, unread = 0;                                 // net = { role, code, name, peer, people, log, ... }
+let net = null, unread = 0;  // { role, code, name, peer, people, log, ... }
 const guest = () => net?.role === 'guest';
 const locked = () => guest() && (toast('Only the host can do that.'), true);
 const tidy = (x, n) => String(x ?? '').replace(/[\u0000-\u001f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
-const note = m => m && typeof m === 'object' ? m.sys ? { sys: 1, x: tidy(m.x, 500) } : { n: tidy(m.n, 24), x: tidy(m.x, 500) } : null;
+const note = m => m && typeof m === 'object' ? m.sys ? { sys: 1, x: tidy(m.x, 500) } : { n: tidy(m.n, 24), x: tidy(m.x, 500), at: +m.at || 0, c: tidy(m.c, 20) } : null;
 const notes = l => Array.isArray(l) ? l.slice(-100).map(note).filter(Boolean) : [];
 const keep = v => { try { v ? sessionStorage.setItem('mv.host', JSON.stringify(v)) : sessionStorage.removeItem('mv.host'); } catch {} };
 const peerLib = () => SET.rooms ? Promise.resolve() : lib('https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js', 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu');
-// The rooms server, behind the few PeerJS calls used below
 class Link {
   constructor(code, as) { this.code = code; this.as = as; this.f = {}; this.ends = new Map(); this.destroyed = false; setTimeout(() => this.dial()); }
   on(k, f) { this.f[k] = f; }
@@ -1109,11 +1142,11 @@ class End {
 const AGAIN = SET.rooms ? 500 : 1500;
 const newCode = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
 
-const ME = (() => { try { return sessionStorage['mv.me'] ||= newCode(); } catch { return newCode(); } })();   // this person, across reconnects
+const ME = (() => { try { return sessionStorage['mv.me'] ||= newCode(); } catch { return newCode(); } })();
 const print = async s => { try { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('samecast ' + s)))].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join(''); } catch { return s; } };
-// ME is a secret that only the host is told. Everyone else sees its fingerprint MY, so nobody can pose as somebody else
+// ME is a secret only the host sees. MY is its hash, shown to everyone, so nobody can impersonate someone else
 let MY = ''; const known = print(ME).then(v => { MY = v; });
-const byStay = list => list.filter(p => !p.h && p.id).sort((a, b) => a.j - b.j);                          // longest in the session first
+const byStay = list => list.filter(p => !p.h && p.id).sort((a, b) => a.j - b.j);
 const keepHost = n => keep({ code: n.code, name: n.name, log: n.log, since: n.since });
 function begin(role, code, name, log = []) {
   if (net) close();
@@ -1123,7 +1156,7 @@ function begin(role, code, name, log = []) {
   changed(); status(role === 'host' ? 'Opening the session…' : 'Joining…');
   return net;
 }
-function close() {                                          // leaves without telling anyone; the caller decides what to say
+function close() {
   const n = net; net = null; unread = 0;
   clearTimeout(n.retry); try { n.peer?.destroy(); } catch {}
   for (const t of tiles) { t.sync = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } }
@@ -1132,7 +1165,7 @@ function close() {                                          // leaves without te
 function status(text) { $('ses').classList.remove('up'); $('sState').textContent = text; }
 
 /* Host side */
-// how: new = fresh session, crown = handed over, resume = same host reloaded, take = the host vanished
+// how: new session, crown = handed over, resume = host reloaded, take = previous host vanished
 async function host(code, name, log, how = 'new', since = {}, said, crew) {
   if (!MY) await known;
   const n = begin('host', code, name, log), limit = { new: 20, crown: 20, resume: 6, take: 5 }[how];
@@ -1149,8 +1182,8 @@ async function host(code, name, log, how = 'new', since = {}, said, crew) {
       if (net !== n || e.type === 'peer-unavailable') return;
       if (e.type === 'unavailable-id') {
         p.destroy(); clearTimeout(n.retry);
-        if (++n.tries < (n.up ? 4 : limit)) n.retry = setTimeout(start, AGAIN);      // the previous holder is still letting go
-        else { keep(null); join(code, name, n.log, true, n.since, crew); }          // someone else is the host by now
+        if (++n.tries < (n.up ? 4 : limit)) n.retry = setTimeout(start, AGAIN);
+        else { keep(null); join(code, name, n.log, true, n.since, crew); }
         return;
       }
       if (n.up) return;
@@ -1172,7 +1205,7 @@ function greet(n, c) {
       if (n.conns.size >= ROOM) { c.send({ k: 'bye', why: 'This session is full.' }); return; }
       const id = /^[a-z0-9]{12}$/.test(m.id) && m.id !== ME ? await print(m.id) : c.peer;
       if (net !== n || c.open === false) return;
-      for (const [k, g] of n.conns) if (g.id === id) { n.conns.delete(k); g.c.close(); }   // the same person, reconnecting
+      for (const [k, g] of n.conns) if (g.id === id) { n.conns.delete(k); g.c.close(); }
       if (!m.again || !n.since[id]) n.since[id] = Date.now();
       n.conns.set(c.peer, { c, id, name: tidy(m.name, 24) || 'Guest' }); c.admit?.(); keepHost(n);
       c.send({ k: 'log', log: n.log.slice(-100) }); c.send(state());
@@ -1181,7 +1214,7 @@ function greet(n, c) {
     } else if (g && m.k === 'chat') {
       const now = Date.now(), x = tidy(m.x, 500);
       sent = sent.filter(t => now - t < 5000);
-      if (x && sent.length < 8) { sent.push(now); tell({ n: g.name, x }); }   // stops floods, not quick typists
+      if (x && sent.length < 8) { sent.push(now); tell({ n: g.name, x, at: Math.max(now - 2000, Math.min(now, +m.at || now)), c: tidy(m.c, 20) }); }
     }
   });
   const gone = () => { const g = n.conns.get(c.peer); if (net === n && g?.c === c) { n.conns.delete(c.peer); people(); if (!n.passing) setTimeout(() => { if (net === n && ![...n.conns.values()].some(x => x.id === g.id)) tell({ sys: 1, x: `${g.name} left.` }); }, 5000); } };
@@ -1213,7 +1246,6 @@ function people() {
   $('sEnd').textContent = n.role === 'host' ? 'End for everyone' : 'Leave session';
   $('sGo').hidden = !(n.role === 'host' && n.conns.size);
 }
-// Where a stream is, in terms every viewer's player can follow
 function whereIs(t) {
   const a = t.api;
   try {
@@ -1227,7 +1259,7 @@ function whereIs(t) {
 }
 const state = () => ({ k: 'state', at: Date.now(), tiles: tiles.map(t => ({ i: t.sid, u: t.url, s: whereIs(t) })) });
 const poke = () => { if (net?.role === 'host') [0, 60, 250].forEach(ms => setTimeout(() => net?.role === 'host' && publish(true), ms)); };
-function publish(now) {                                     // sends at once when something changed, otherwise every 2 seconds
+function publish(now) {
   const n = net, at = Date.now(), m = state();
   const same = !now && n.last && n.last.m.tiles.length === m.tiles.length && m.tiles.every((x, i) => {
     const y = n.last.m.tiles[i], a = x.s, b = y.s;
@@ -1237,7 +1269,7 @@ function publish(now) {                                     // sends at once whe
   if (same && at - n.last.at < 2000) return;
   n.last = { m, at }; all(m);
 }
-function pass(id, leave) {                                         // the chosen guest takes over the same code, so the invite link stays valid
+function pass(id, leave) {
   const n = net, g = n.conns.get(id);
   if (!g || n.passing) return;
   n.passing = true;
@@ -1260,7 +1292,6 @@ async function join(code, name, log, again, since, crew) {
   const retry = () => {
     if (net !== n) return;
     clearTimeout(n.retry); n.up = false;
-    // The host is gone without handing over: whoever has been here the longest takes the session, then the next one if they do not
     const line = byStay(n.people), rank = n.people.length ? line.findIndex(p => p.id === MY) : 5;
     if (n.met && rank >= 0 && gone() > 9000 + rank * 9000) {
       const old = n.people.find(p => p.h)?.n;
@@ -1273,7 +1304,7 @@ async function join(code, name, log, again, since, crew) {
   };
   const dial = () => {
     if (net !== n) return;
-    const last = n.peer; n.peer = null; try { last?.destroy(); } catch {}   // detach first, or closing it would count as a new drop
+    const last = n.peer; n.peer = null; try { last?.destroy(); } catch {}  // detach first, or closing it counts as a new drop
     const p = n.peer = SET.rooms ? new Link(code, 'guest') : new Peer(PEER), old = () => net !== n || n.peer !== p;
     n.heard = Date.now();
     p.on('open', () => {
@@ -1289,7 +1320,7 @@ async function join(code, name, log, again, since, crew) {
 }
 const ping = n => { try { if (net === n && n.conn?.open) n.conn.send({ k: 'ping', t: performance.now() }); } catch {} };
 function hear(n, m) {
-  if (m.k === 'pong') {                                     // the quickest round trip gives the best estimate of the clock difference
+  if (m.k === 'pong') {
     const rtt = performance.now() - m.t;
     if (rtt <= n.rtt * 1.05 + 1) { n.rtt = Math.min(n.rtt, rtt); n.skew = m.h + rtt / 2 - Date.now(); }
     return;
@@ -1303,7 +1334,7 @@ function hear(n, m) {
   else if (m.k === 'bye') { close(); changed(); toast(tidy(m.why, 100)); }
 }
 const trusted = new Set(), asked = new Set();
-function mirror(list, got) {                                     // same streams and order as the host, without touching what already plays
+function mirror(list, got) {
   const next = [], fresh = [];
   for (const x of list.slice(0, MAX)) {
     if (!x || typeof x.i !== 'string' || typeof x.u !== 'string') continue;
@@ -1311,7 +1342,7 @@ function mirror(list, got) {                                     // same streams
     if (!t) {
       const info = parse(x.u.replace(/\s/g, ''));
       if (!info || info.error || !(KINDS.test(info.kind) || info.kind === 'file')) continue;
-      if (info.kind === 'file' && !trusted.has(new URL(info.url).host)) {   // a file can come from any server, which would see this person's address
+      if (info.kind === 'file' && !trusted.has(new URL(info.url).host)) {  // any server can host a file, and would see the guest's IP address
         const h = new URL(info.url).host;
         if (!asked.has(h)) { asked.add(h); toast(`The host added a video file from ${h}. Playing it shows that site your IP address.`, 'Play it', () => trusted.add(h)); }
         continue;
@@ -1334,30 +1365,30 @@ function mirror(list, got) {                                     // same streams
   }
   tiles.forEach(follow);
 }
-// Brings a playing stream to a position: YouTube by playing slightly faster or slower, Twitch recordings by small jumps
+// YouTube catches up by changing speed. Twitch recordings can only jump
 function steer(t, to, base = 1) {
   const a = t.api, now = Date.now(), free = now > (t.hold || 0), hold = ms => { t.hold = now + ms; };
   const off = t.off = a.where().pos - to, far = Math.abs(off);
-  if (!a.moving()) return;                                // loading: wait
-  if (a.rate) {                                           // YouTube: play slightly faster or slower until in step, no jump
+  if (!a.moving()) return;
+  if (a.rate) {
     if (far > 4) { if (free) { hold(2500); t.nudge = null; a.rate(base); a.seek(to + (t.bias || 0)); t.landed = false; } return; }
     if (t.nudge) {
       const done = far < .06 || (off < 0) !== (t.nudge.dir < 0);
-      if (done || now - t.nudge.at > 25000) { if (!done) hold(30000); t.nudge = null; a.rate(base); }   // cannot get closer: do not strain the buffer
+      if (done || now - t.nudge.at > 25000) { if (!done) hold(30000); t.nudge = null; a.rate(base); }
       return;
     }
     if (far > .15 && free) { t.nudge = { at: now, dir: off }; a.rate(base * (far > 1.5 ? (off < 0 ? 1.5 : .5) : off < 0 ? 1.25 : .75)); }
     else if (a.speed() !== base && free) a.rate(base);
     return;
   }
-  if (!free) return;                                      // right after a jump the reported position is the target, not what is on screen
-  if (far < .4) { t.fixes = 0; return; }                  // Twitch recording: only jumps are possible, so learn how late a jump lands
+  if (!free) return;
+  if (far < .4) { t.fixes = 0; return; }
   if (t.fixes < 4 || far > 1.5) {
     if (t.fixes > 0 && far < 6) t.bias = Math.max(-1, Math.min(6, (t.bias || 0) - off));
     t.fixes = (t.fixes | 0) + 1; hold(3500); a.seek(to + (t.bias || 0));
   }
 }
-function follow(t) {                                        // keeps this viewer's player on the host's exact moment
+function follow(t) {
   const s = t.sync, a = t.api, now = Date.now();
   if (!guest() || !s || !t.playing || !a?.paused) return;
   try {
@@ -1365,7 +1396,7 @@ function follow(t) {                                        // keeps this viewer
     const tw = t.kind.startsWith('tw'), still = a.paused(), free = now > (t.hold || 0), hold = ms => { t.hold = now + ms; };
     if (s.m === 'free') { if (s.p !== still) s.p ? a.pause() : a.play(); return; }
     const age = (now - s.got) / 1000;
-    if (s.m === 'live' && t.kind === 'tw') {                // Twitch's live player cannot be slowed or sped up, only sent to the newest moment
+    if (s.m === 'live' && t.kind === 'tw') {
       t.off = t.lag != null && s.lag != null ? s.lag - t.lag : null;
       if (free && (still || t.past || t.halt)) { hold(6000); relearn(t); a.live(); }
       else if (free && t.off < -2) { hold(45000); relearn(t); a.live(); }
@@ -1373,12 +1404,11 @@ function follow(t) {                                        // keeps this viewer
     }
     if (s.m !== 'live' && s.m !== 'at') return;
     if (t.kind === 'tw' && !t.past) {
-      if (s.p && !s.past) { if (!still) a.pause(); return; }     // host paused at live: stop here, the exact spot follows on resume
+      if (s.p && !s.past) { if (!still) a.pause(); return; }
       if (s.pos != null && t.cast && free) { hold(5000); t.fixes = 0; a.seek(s.pos + (s.p ? 0 : age)); }
       return;
     }
     const w = a.where(), run = s.p ? 0 : age * (s.r || 1);
-    // YouTube counts a live from its start, so everyone shares one timeline. If this one does not match, compare distance to live instead
     const shared = !t.isLive || s.end == null || Math.abs(s.end + age - w.end) < 30;
     const to = shared && s.pos != null ? s.pos + run : w.end - s.back - (s.p ? age : 0);
     const off = t.off = w.pos - to, far = Math.abs(off), base = !t.isLive && s.r || 1;
@@ -1392,11 +1422,11 @@ setInterval(() => {
   if (net?.role === 'host') publish();
   else if (guest()) { tiles.forEach(follow); if (net.up && Date.now() - net.heard > 8000) net.redial(); }
 }, 200);
-setInterval(() => { if (guest() && net.up) { net.rtt *= 1.1; ping(net); } }, 5000);   // clocks drift, so let old measurements expire
+setInterval(() => { if (guest() && net.up) { net.rtt *= 1.1; ping(net); } }, 5000);
 setInterval(() => { if (net) for (const t of tiles) if (t.playing && t.api?.time) try { fine(t); } catch {} }, 60);
 
 /* Messages */
-function face(el, name) {                                   // a circle with the first letter, in a color that stays the same for a name
+function face(el, name) {
   let h = 7; for (const c of name) h = (h * 31 + c.codePointAt(0)) % 9973;
   el.style.setProperty('--hue', h * 47 % 360);
   const i = document.createElement('i'); i.setAttribute('aria-hidden', 'true'); i.textContent = ([...name][0] || '?').toUpperCase(); return i;
@@ -1406,13 +1436,12 @@ function line(m, live) {
   if (m.sys) { li.className = 'sys'; li.textContent = text; }
   else {
     const b = document.createElement('b'), who = tidy(m.n, 24), p = document.createElement('p');
-    b.textContent = who; li.append(face(li, who), b, p); li.dataset.n = who;
-    if ($('sLog').lastChild?.dataset.n === who) li.className = 'more';   // one after another from the same person
+    b.textContent = who; b.append(document.createElement('small')); li.append(face(li, who), b, p); li.dataset.n = who; li.at = m.at;
     for (const part of text.split(/(https?:\/\/\S+)/)) {
       if (!/^https?:\/\//.test(part)) { p.append(part); continue; }
       const a = document.createElement('a'); a.href = part; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = part; p.append(a);
       const info = parse(part);
-      if (info && !info.error && KINDS.test(info.kind)) {   // hidden for guests, shown again if they become the host
+      if (info && !info.error && KINDS.test(info.kind)) {
         const x = document.createElement('button'); x.type = 'button'; x.className = 'put'; x.textContent = 'Add'; x.setAttribute('aria-label', 'Add to the session: ' + part);
         x.onclick = () => { if (!locked() && add(part)) { x.textContent = 'Added'; x.disabled = true; } };
         p.append(x);
@@ -1420,16 +1449,28 @@ function line(m, live) {
     }
   }
   const l = $('sLog'), end = l.scrollHeight - l.scrollTop - l.clientHeight < 60;
-  l.append(li); while (l.children.length > 200) l.firstChild.remove();
+  if (m.c) { li.dataset.c = m.c; for (const o of l.children) if (o.dataset.c === m.c) { o.remove(); break; } }
+  let next = null;  // ordered by when each person pressed Enter, not by arrival
+  while (li.at && (next ? next.previousSibling : l.lastChild)?.at > li.at) next = next ? next.previousSibling : l.lastChild;
+  l.insertBefore(li, next); while (l.children.length > 200) l.firstChild.remove();
+  for (const o of [li, li.nextSibling]) if (o?.at) {
+    const before = o.previousSibling, other = before?.at && before.dataset.n !== o.dataset.n, gap = other ? (o.at - before.at) / 1000 : 9;
+    o.classList.toggle('more', !!before && before.dataset.n === o.dataset.n);
+    o.querySelector('small').textContent = gap < 5 ? `+${gap.toFixed(2)} s` : '';
+  }
   if (end) l.scrollTop = l.scrollHeight;
   if (net && !m.sys && !onScreen(SES)) { unread++; chat(); paint(); }
 }
 function speak(text) {
   const x = tidy(text, 500);
   if (!x || !net) return false;
-  if (net.role === 'host') { tell({ n: net.name, x }); return true; }
+  if (net.role === 'host') { tell({ n: net.name, x, at: Date.now() }); return true; }
   if (!net.up || !net.conn?.open) { toast('Not connected to the host right now.'); return false; }
-  net.conn.send({ k: 'chat', x }); return true;
+  const n = net, m = { k: 'chat', x, at: Date.now() + (n.skew || 0), c: newCode() };
+  n.conn.send(m); line({ ...m, n: n.name });  // shown at once, replaced when the host confirms it
+  const li = $('sLog').querySelector(`[data-c="${m.c}"]`);
+  setTimeout(() => { if (net === n && li.isConnected) li.querySelector('small').textContent = 'Not delivered'; }, 6000);
+  return true;
 }
 $('sForm').onsubmit = e => { e.preventDefault(); if (speak($('sText').value)) $('sText').value = ''; };
 
@@ -1462,14 +1503,14 @@ $('sEnd').onclick = () => {
   if (net.role === 'host') { all({ k: 'bye', why: 'The host ended the session.' }); keep(null); const n = net; net = { ...n, peer: null }; setTimeout(() => n.peer?.destroy(), 400); }
   close(); changed();
 };
-function resumeHost() {                                     // a host who reloads the page gets the same session back
+function resumeHost() {
   let v = null; try { v = JSON.parse(sessionStorage.getItem('mv.host')); } catch {}
   if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since);
 }
-addEventListener('pagehide', () => { const p = net?.peer; net = null; try { p?.destroy(); } catch {} });   // net first, so closing connections are not announced as guests leaving
+addEventListener('pagehide', () => { const p = net?.peer; net = null; try { p?.destroy(); } catch {} });  // net first, or closing connections announces guests as leaving
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
-/* ---------- Who's live ---------- */
+/* Who's live */
 const YT_KEY = SET.youtube;
 const ytKey = () => YT_KEY || store.get('ytKey', '');
 async function ytGet(what, q) {
@@ -1477,7 +1518,7 @@ async function ytGet(what, q) {
   if (!res.ok) throw new Error(res.status === 403 ? 'YouTube refused: the key is limited, or today\'s free checks are used up.' : res.status === 400 ? 'YouTube did not accept the API key.' : 'YouTube did not answer. Try again in a moment.');
   return (await res.json()).items || [];
 }
-async function ytLives(channels) {                          // newest uploads of each channel, then which of those are live now
+async function ytLives(channels) {
   const ids = (await Promise.all(channels.map(c => ytGet('playlistItems', { part: 'contentDetails', playlistId: 'UU' + c.id.slice(2), maxResults: 8 }).catch(e => { if (/refused|accept/.test(e.message)) throw e; return []; })))).flat().map(v => v.contentDetails.videoId);
   const out = [];
   for (let i = 0; i < ids.length; i += 50) out.push(...await ytGet('videos', { part: 'snippet,liveStreamingDetails', id: ids.slice(i, i + 50).join() }));
@@ -1486,7 +1527,7 @@ async function ytLives(channels) {                          // newest uploads of
     seen: +v.liveStreamingDetails?.concurrentViewers || null, when: v.liveStreamingDetails?.scheduledStartTime }));
 }
 const ytFind = async at => { const [c] = await ytGet('channels', { part: 'snippet', forHandle: at }); if (!c) throw new Error(`YouTube has no channel called ${at}.`); return { p: 'yt', id: c.id, n: c.snippet.title }; };
-async function fromChannel(at) {                            // a pasted youtube.com/@channel link opens whatever is live there
+async function fromChannel(at) {
   try {
     const c = await ytFind(at), v = (await ytLives([c])).filter(v => v.live);
     if (!v.length) return toast(`${c.n} is not live right now.`);
@@ -1562,7 +1603,7 @@ $('wNo').onclick = () => $('who').close();
 $('bWho').onclick = () => act.who();
 setInterval(() => { if ($('who').open && !document.hidden && Date.now() - whoAt > 150000) who(true); }, 15000);
 
-/* ---------- The address bar holds the set of streams ---------- */
+/* The address bar holds the set of streams */
 let mine = '';
 const hash = () => tiles.length ? '#s=' + tiles.map(t => encodeURIComponent(t.url)).join('|') + (focus ? '&f=' + (tiles.indexOf(focus) + 1) : '') : '';
 function load(h) {
@@ -1576,7 +1617,7 @@ function load(h) {
 }
 addEventListener('hashchange', () => { if (location.hash !== mine && !joining()) load(location.hash); });
 
-/* ---------- Controls ---------- */
+/* Controls */
 let toastTimer;
 function toast(text, label, act) {
   const el = $('toast'); el.hidden = false; el.textContent = text;
@@ -1588,7 +1629,7 @@ const act = {
   grid: () => setFocus(null), focus: () => setFocus(focus || tiles[0]),
   side: () => { opt.side = opt.side === 'right' ? 'left' : 'right'; changed(); },
   mute: () => { const m = tiles.some(t => !t.muted); for (const t of tiles) if (t.muted !== m) setMuted(t, m); },
-  live: () => !locked() && tiles.forEach(t => canMove(t) ? goLive(t) : t.kind === 'file' && t.api?.live()),
+  live: () => !locked() && ((lineup && lineLive()), tiles.filter(t => !t.lined)).forEach(t => canMove(t) ? goLive(t) : t.kind === 'file' && t.api?.live()),
   pause: () => { const p = !allPaused(); tiles.forEach(t => { toggle(t, p); }); pauseLook(p); },
   back: () => shiftAll(-10),
   clear: () => {
@@ -1611,7 +1652,8 @@ $('bCopy').onclick = async () => {
 };
 $('oSolo').onchange = e => { opt.solo = e.target.checked; changed(); };
 $('oEdge').onchange = e => { opt.edge = e.target.checked; if (!opt.edge) for (const t of tiles) try { t.api?.rate?.(1); } catch {} changed(); };
-$('oSmall').onchange = e => { opt.small = e.target.value; for (const t of tiles) if (t.smallAt != null) t.smallAt = 1; changed(); };   // chosen by hand: apply at once
+$('oSmall').onchange = e => { opt.small = e.target.value; for (const t of tiles) if (t.smallAt != null) t.smallAt = 1; changed(); };
+$('oQual').onchange = e => { opt.quality = e.target.value; changed(); };
 $('oStats').onchange = e => { opt.stats = e.target.checked; changed(); stats(); };
 function stats() {
   for (const t of tiles) {
@@ -1619,7 +1661,6 @@ function stats() {
     if (opt.stats) { let x = []; try { x = t.api?.stats?.() || []; } catch {} el.textContent = x.filter(Boolean).join('  ') || 'No stats from this player'; }
   }
 }
-// Which video formats this browser decodes on the graphics chip. The platforms' players pick the format themselves.
 $('opts').ontoggle = async () => {
   if (!$('opts').open || !navigator.mediaCapabilities) return;
   const out = await Promise.all([['H.264', 'video/mp4;codecs="avc1.64002a"'], ['VP9', 'video/webm;codecs="vp09.00.41.08"'], ['AV1', 'video/mp4;codecs="av01.0.09M.08"']].map(async ([n, contentType]) => {
@@ -1632,8 +1673,14 @@ $('opts').ontoggle = async () => {
     + (out.some(x => /slower/.test(x[1])) ? '\nIf streams lag, turn on hardware acceleration in the browser settings, or let the browser use your faster graphics chip.' : '');
 };
 $('hAdd').onsubmit = e => { e.preventDefault(); if (add($('hUrl').value)) { $('hUrl').value = ''; $('hUrl').blur(); } };
-$('bSet').onclick = () => { $('menu').hidePopover(); $('opts').open = true; };
-for (const b of $('menu').children) if (b !== $('bSet')) b.addEventListener('click', () => $('menu').hidePopover());
+// Not a popover: Twitch pauses every player on the page while one is open
+const menu = open => { $('menu').hidden = !open; $('bMore').setAttribute('aria-expanded', open); };
+$('bMore').onclick = () => menu($('menu').hidden);
+$('menu').addEventListener('click', e => { if (e.target.closest('button')) menu(false); });
+$('bSet').onclick = () => { $('opts').open = true; };
+addEventListener('pointerdown', e => { if (!e.target.closest?.('#menu,#bMore')) menu(false); });
+addEventListener('blur', () => menu(false));
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu').hidden) { menu(false); $('bMore').focus(); } });
 $('add').onsubmit = e => { e.preventDefault(); if (add($('url').value)) { $('url').value = ''; $('url').blur(); } };
 addEventListener('paste', e => {
   const s = e.clipboardData?.getData('text') || '';
@@ -1669,9 +1716,9 @@ addEventListener('pointerdown', e => { if (!$('opts').contains(e.target)) $('opt
     if (d) { e.preventDefault(); set((opt.rail ?? .24) + (opt.side === 'right' ? -d : d)); store.set('opt', opt); }
   };
 }
-// Mute buttons follow changes made inside the players themselves
 setInterval(() => {
   if (document.hidden) return;
+  if (+opt.quality) tiles.forEach(quality);
   if (silent) { if (awake()) wake(); else if (!hinted && tiles.some(t => t.playing && !t.muted)) { hinted = true; toast('Click anywhere to turn the sound on.'); } return; }
   let diff = false;
   for (const t of tiles) if (t.api && t.playing) { try { const m = !!t.api.muted(); if (m !== t.muted) { t.muted = m; t.auto = false; diff = true; } } catch {} }
@@ -1680,7 +1727,7 @@ setInterval(() => {
   if (opt.stats) stats();
 }, 2000);
 
-/* ---------- Start ---------- */
+/* Start */
 {
   let raf; new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => layout(false, true)); }).observe(stage);
   document.querySelectorAll('[data-i]').forEach(b => icon(b, b.dataset.i, b.title));
