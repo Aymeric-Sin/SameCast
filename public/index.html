@@ -104,6 +104,12 @@
 <dialog id="door"><form id="dForm"><h2 id="dTitle"></h2><p id="dText"></p>
   <label for="dName">Your name</label><input type="text" id="dName" maxlength="24" autocomplete="nickname" required>
   <div class="row"><button id="dGo" class="main"></button><button type="button" id="dNo">Cancel</button></div></form></dialog>
+<dialog id="roomNotice" aria-labelledby="roomNoticeTitle" aria-describedby="roomNoticeText">
+  <div class="roomNoticeIcon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".75" fill="currentColor" stroke="none"/></svg></div>
+  <h2 id="roomNoticeTitle"></h2>
+  <p id="roomNoticeText"></p>
+  <button type="button" id="roomNoticeOK" class="main" autofocus>Got it</button>
+</dialog>
 <div id="toast" role="status" hidden></div>
 </body>
 </html>

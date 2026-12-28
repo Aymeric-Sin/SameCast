@@ -132,6 +132,17 @@ main{flex:1;display:flex;min-height:0}
 
 dialog{background:var(--panel);color:var(--ink);border:0;border-radius:16px;padding:26px;width:min(430px,92vw);box-shadow:0 20px 80px #0008}dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 8px;font-size:23px;line-height:1.15;font-weight:600;letter-spacing:-.01em}dialog p{margin:0 0 16px;color:var(--soft)}dialog form label{display:block;margin-bottom:5px}#dForm .row{margin-top:16px}
+/* Session notices share the same theme colours, font and controls as the rest of Samecast. */
+#roomNotice{width:min(408px,calc((100vw - 24px)/var(--u,1)));max-width:calc((100vw - 24px)/var(--u,1));max-height:calc((100dvh - 24px)/var(--u,1));margin:auto;padding:30px 26px 24px;border:1px solid var(--line);border-radius:16px;text-align:center;box-shadow:0 20px 64px #0006,0 2px 10px #0002;overflow:auto}
+#roomNotice[open]{animation:roomNoticeIn .16s ease-out both}
+#roomNotice::backdrop{background:#0008;backdrop-filter:blur(3px)}
+#roomNotice .roomNoticeIcon{display:grid;place-items:center;width:54px;height:54px;margin:0 auto 17px;border-radius:16px;background:color-mix(in oklab,var(--panel) 83%,var(--red));color:var(--red)}
+#roomNotice .roomNoticeIcon svg{width:28px;height:28px;stroke-width:1.8}
+#roomNotice h2{font-size:22px;line-height:1.25;letter-spacing:-.02em;margin:0 0 10px;overflow-wrap:anywhere}
+#roomNotice p{max-width:320px;margin:0 auto 24px;line-height:1.55;font-size:14px;overflow-wrap:anywhere}
+#roomNoticeOK{width:100%;height:42px;font-size:14px;border-radius:9px}
+@keyframes roomNoticeIn{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(max-width:380px){#roomNotice{padding:24px 20px 20px}}
 #who{width:min(620px,94vw);max-height:calc(86dvh/var(--u))}#who[open]{display:flex;flex-direction:column}#who h2{display:flex;justify-content:space-between;align-items:center;gap:12px}#who h2 button{font-size:15px;font-weight:400;letter-spacing:0}
 #wForm{display:flex;gap:6px;margin:6px 0 14px}#wList{list-style:none;margin:0;padding:0;overflow:auto;flex:1}#who summary{cursor:pointer;color:var(--soft);font-size:14px}#who details small{display:block;margin:8px 0}
 #wList li{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}#wList li:not(.on){color:var(--soft)}#wList .t{flex:1}#wList b{font-weight:600}#wList .t span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;color:var(--soft)}

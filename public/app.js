@@ -1400,12 +1400,15 @@ class Link {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === 'ok') { ok = this.met = true; this.say('open'); }
       else if (m.t === 'taken') { over = true; this.say('error', { type: 'unavailable-id' }); }
+      else if (m.t === 'empty' && this.as === 'guest') { over = true; this.say('error', { type: 'room-empty' }); }
       else if (m.t === '+') { const c = new End(this, m.id); c.near = !!m.near; this.ends.set(m.id, c); this.say('connection', c); }
       else if (m.t === '-') this.drop(m.id);
       else if (m.t === 'm') this.ends.get(m.f || 'host')?.say('data', m.d);
     };
-    w.onclose = () => {
+    w.onclose = e => {
       if (this.w !== w || this.destroyed || over) return;
+      // Also accept the Worker's close reason if the last message was lost.
+      if (!ok && this.as === 'guest' && e?.reason === 'empty') { over = true; this.say('error', { type: 'room-empty' }); return; }
       for (const id of [...this.ends.keys()]) this.drop(id);
       if (this.as === 'host' && this.met) this.say('disconnected'); else if (!ok) this.say('error', { type: 'network' });
     };
@@ -1445,16 +1448,32 @@ function begin(role, code, name, log = []) {
   net = { role, code, name, log, people: [], since: {}, conns: new Map(), wait: new Map(), rules: { lock: false, out: [] }, sent: '', beat: 0, tries: 0, up: false };
   opt.chat = true; bring(SES);
   $('sLog').replaceChildren(); log.forEach(line);
-  changed(); status(role === 'host' ? 'Opening the session…' : 'Joining…');
+  people(); changed(); status(role === 'host' ? 'Opening the session…' : 'Joining…');
   return net;
 }
 function close() {
   const n = net; net = null; unread = 0;
-  clearTimeout(n.retry); try { n.peer?.destroy(); } catch {}
+  clearTimeout(n.retry); clearTimeout(n.joinDeadline); try { n.peer?.destroy(); } catch {}
   for (const t of tiles) { t.sync = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } }
   beside.delete(SES); if (tab === SES) tab = null;
 }
 function status(text) { $('ses').classList.remove('up'); $('sState').textContent = text; }
+function showRoomNotice(title, text) {
+  const dialog = $('roomNotice');
+  if (!dialog) { toast(title + '. ' + text); return; }
+  $('roomNoticeTitle').textContent = title; $('roomNoticeText').textContent = text;
+  if (!dialog.open) dialog.showModal();
+}
+function finishGuest(n, title, text) {
+  if (net !== n) return;
+  close(); changed(); showRoomNotice(title, text);
+}
+function roomUnavailable(n) {
+  finishGuest(n, 'This room is closed', 'This session has ended or is no longer active. Ask the host for a new invite link.');
+}
+function roomConnectionFailed(n) {
+  finishGuest(n, 'Could not connect to the room', 'The connection service did not respond. Check your network and try the invite link again.');
+}
 
 /* Host side */
 // how: new session, crown = handed over, resume = host reloaded, take = previous host vanished
@@ -1626,7 +1645,12 @@ async function join(code, name, log, again, since, crew) {
   if (net !== n) return;
   if (since) { n.met = true; n.since = since; }
   if (crew) n.people = crew;
-  try { await peerLib(); } catch { if (net === n) status('The connection service could not load. An ad blocker or your network may be stopping it.'); return; }
+  n.reachedHost = !!(again || n.met);
+  // A new invite must not wait forever for a connection that never opens.
+  // Once a host is reached (including approval waiting), existing recovery takes over.
+  if (!n.reachedHost) n.joinDeadline = setTimeout(() => { if (net === n && !n.reachedHost) roomConnectionFailed(n); }, 30000);
+  try { await peerLib(); } catch { if (net === n) { if (!n.reachedHost) roomConnectionFailed(n); else status('The connection service could not load. An ad blocker or your network may be stopping it.'); } return; }
+  if (net !== n) return;
   const gone = () => Date.now() - n.lost;
   n.lost = Date.now();
   const retry = () => {
@@ -1639,27 +1663,35 @@ async function join(code, name, log, again, since, crew) {
       return;
     }
     if (gone() > 180000) { status('The host is gone. Leave the session, or keep watching on your own.'); return; }
-    status(n.met ? 'Connection to the host lost. Trying again…' : 'Waiting for the host…');
+    status(n.reachedHost ? 'Connection to the host lost. Trying again…' : 'Connecting to the room… Trying again…');
     n.retry = setTimeout(dial, 2000);
   };
   const dial = () => {
     if (net !== n) return;
-    const last = n.peer; n.peer = null; try { last?.destroy(); } catch {}  // detach first, or closing it counts as a new drop
+    const last = n.peer; n.peer = n.conn = null; try { last?.destroy(); } catch {}  // detach first, or closing it counts as a new drop
     const p = n.peer = SET.rooms ? new Link(code, 'guest') : new Peer(PEER), old = () => net !== n || n.peer !== p;
     n.heard = Date.now();
     p.on('open', () => {
       if (old()) return;
       const c = n.conn = p.connect('samecast-' + code, { reliable: true, serialization: 'json' });
-      c.on('open', () => { if (old()) return; c.send({ k: 'hello', id: ME, b: who, name, again: !!(n.met || again) }); n.rtt = Infinity; for (let i = 0; i < 6; i++) setTimeout(() => ping(n), i * 150); });
+      c.on('open', () => { if (old() || !c.open) return; n.reachedHost = true; clearTimeout(n.joinDeadline); c.send({ k: 'hello', id: ME, b: who, name, again: !!(n.met || again) }); n.rtt = Infinity; for (let i = 0; i < 6; i++) setTimeout(() => ping(n), i * 150); });
       c.on('data', m => { if (!old() && m && typeof m === 'object') { n.heard = n.lost = Date.now(); hear(n, m); } });
       c.on('close', () => { if (!old()) retry(); });
     });
-    p.on('error', () => { if (!old()) retry(); });
+    p.on('error', e => {
+      if (old()) return;
+      if ((e?.type === 'room-empty' || e?.type === 'peer-unavailable') && !n.reachedHost) return roomUnavailable(n);
+      retry();
+    });
   };
   n.redial = retry; dial();
 }
 const ping = n => { try { if (net === n && n.conn?.open) n.conn.send({ k: 'ping', t: performance.now() }); } catch {} };
 function hear(n, m) {
+  if (m.k === 'bye') {
+    const why = tidy(m.why, 100);
+    return finishGuest(n, /ended the session/i.test(why) ? 'Session ended' : 'Unable to join the room', why || 'The host closed the session.');
+  }
   if (m.k === 'pong') {
     if (!Number.isFinite(m.t) || !Number.isFinite(m.h)) return;
     const rtt = performance.now() - m.t;
@@ -1679,7 +1711,6 @@ function hear(n, m) {
   else if (m.k === 'log' && Array.isArray(m.log)) { n.log = notes(m.log); $('sLog').replaceChildren(); n.log.forEach(line); }
   else if (m.k === 'chat' && note(m.m)) { const x = note(m.m); n.log = [...n.log, x].slice(-200); line(x, true); }
   else if (m.k === 'crown') { const { code, name } = n; host(code, name, m.log ? notes(m.log) : n.log, 'crown', Object.fromEntries(Object.entries(m.since && typeof m.since === 'object' ? m.since : {}).filter(([k, v]) => k.length < 41 && typeof v === 'number').slice(0, 200)), null, null, n.rules); toast('You are the host now.'); }
-  else if (m.k === 'bye') { close(); changed(); toast(tidy(m.why, 100)); }
 }
 function mirror(list, got) {
   const next = [], fresh = [];
@@ -1836,6 +1867,7 @@ $('sForm').onsubmit = e => { e.preventDefault(); if (speak($('sText').value)) $(
 
 /* Starting, joining, leaving */
 let door = null;
+$('roomNoticeOK')?.addEventListener('click', () => $('roomNotice').close());
 function ask(title, text, go, then) {
   $('dTitle').textContent = title; $('dText').textContent = text; $('dGo').textContent = go; $('dName').value = store.get('name', ''); door = then;
   if (!$('door').open) $('door').showModal();
