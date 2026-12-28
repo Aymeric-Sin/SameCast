@@ -1,0 +1,9 @@
+{
+  "name": "samecast-rooms",
+  "main": "rooms.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "vars": { "SITES": "https://samecast.pages.dev" }, // the only sites that may use this server, separated by commas
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

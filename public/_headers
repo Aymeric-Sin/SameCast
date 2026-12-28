@@ -1,0 +1,6 @@
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://www.youtube.com https://player.twitch.tv https://cdn.jsdelivr.net/npm/hls.js@1.7.5/ https://cdn.jsdelivr.net/npm/peerjs@1.5.5/; style-src 'unsafe-inline'; font-src data:; img-src 'self' https: data: blob:; media-src https: blob:; connect-src 'self' https: wss:; worker-src blob:; frame-src https:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()

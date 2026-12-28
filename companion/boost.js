@@ -1,8 +1,10 @@
-// Runs inside embedded YouTube and Twitch players, and only acts when the page around them asks. Two jobs:
+// Runs inside embedded YouTube and Twitch players, and only acts when Samecast is the page around them and asks. Two jobs:
 // 1. turn the sound up past 100%
 // 2. for up to a minute and a half, describe the sound as rough loudness per pitch, so the page can line up streams of the same event.
 //    That description goes to the page around the player and nowhere else. It cannot be turned back into sound.
-if (window !== window.top) {
+const SITES = ['https://samecast.pages.dev', 'http://localhost:8000', 'http://localhost:8123'];   // the only pages this answers to
+const around = location.ancestorOrigins ? location.ancestorOrigins[0] : (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
+if (window.parent === window.top && window !== window.top && SITES.includes(around)) {
   const made = new WeakMap();
   let ctx = null, gain = 1, busy = false;
 
@@ -40,8 +42,8 @@ if (window !== window.top) {
   }
 
   addEventListener('message', e => {
-    const x = e.source === window.parent && e.data && e.data.mvBoost;
-    if (typeof x === 'number' && x >= 1) { gain = Math.min(3, x); apply(); }
+    const x = e.source === window.parent && e.origin === around && e.data && e.data.mvBoost;
+    if (Number.isFinite(x) && x >= 1) { gain = Math.min(3, x); apply(); }
   });
   // Listening: 32 pitch bands, about 94 times a second
   const N = 2048, HOP = 512, BANDS = 32, win = Float32Array.from({ length: N }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / N));
@@ -59,7 +61,7 @@ if (window !== window.top) {
   }
   let ear = null;
   async function listen(seconds, id) {
-    const tell = m => window.parent.postMessage({ mvHeard: { id, ...m } }, '*');
+    const tell = m => window.parent.postMessage({ mvHeard: { id, ...m } }, around);
     if (ear) ear();
     const v = [...document.querySelectorAll('video')].find(v => !v.paused) || document.querySelector('video');
     let c;
@@ -85,10 +87,10 @@ if (window !== window.top) {
     } catch (e) { c?.close(); tell({ error: e.message }); }
   }
   addEventListener('message', e => {
-    const x = e.source === window.parent && e.data && e.data.mvListen;
-    if (x && x.seconds > 0) listen(Math.min(95, x.seconds), x.id); else if (x && ear) ear();
+    const x = e.source === window.parent && e.origin === around && e.data && e.data.mvListen;
+    if (x && x.seconds > 0) listen(Math.min(95, +x.seconds || 0), String(x.id).slice(0, 40)); else if (x && ear) ear();
   });
   setInterval(() => { if (gain > 1) apply(); }, 1000);  // ads and quality changes can swap the video element
-  const hello = () => window.parent.postMessage({ mvBoost: 'ready', mvEars: 1 }, '*');
+  const hello = () => window.parent.postMessage({ mvBoost: 'ready', mvEars: 1 }, around);
   hello(); addEventListener('load', hello);
 }
