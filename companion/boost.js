@@ -1,15 +1,11 @@
-// Runs inside embedded YouTube and Twitch players, and only acts when Samecast is the page around them and asks. Two jobs:
-// 1. turn the sound up past 100%
-// 2. for up to a minute and a half, describe the sound as rough loudness per pitch, so the page can line up streams of the same event.
-//    That description goes to the page around the player and nowhere else. It cannot be turned back into sound.
-const SITES = ['https://samecast.pages.dev', 'http://localhost:8000', 'http://localhost:8123'];   // the only pages this answers to
+// Runs inside embedded YouTube and Twitch players. Raises volume past 100%, and describes the sound so Samecast can line streams up
+const SITES = ['https://samecast.pages.dev', 'http://localhost:8000', 'http://localhost:8123'];  // the only pages it answers
 const around = location.ancestorOrigins ? location.ancestorOrigins[0] : (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 if (window.parent === window.top && window !== window.top && SITES.includes(around)) {
   const made = new WeakMap();
   let ctx = null, gain = 1, busy = false;
 
-  // gain → limiter → trim. Below the limit the sound is only multiplied, so it stays the same, just louder.
-  // The limiter catches peaks that would clip. Browsers add a fixed make-up gain to it, which trim takes back out.
+  // gain → limiter → trim. The limiter stops clipping, trim removes the make-up gain browsers add to it
   const LIMIT = -2, RATIO = 20;
   const chain = c => {
     const g = c.createGain(), l = c.createDynamicsCompressor(), trim = c.createGain();
@@ -25,10 +21,10 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
       for (const v of document.querySelectorAll('video')) {
         let n = made.get(v);
         if (!n) {
-          if (gain <= 1) continue;                      // never touch a player that does not need it
+          if (gain <= 1) continue;
           ctx ||= new AudioContext();
           await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 400))]);
-          if (ctx.state !== 'running') continue;        // the browser wants a click first; tried again below, sound untouched meanwhile
+          if (ctx.state !== 'running') continue;  // needs a click first, retried below
           const src = ctx.createMediaElementSource(v), g = chain(ctx);
           made.set(v, n = { src, g, on: null });
         }
@@ -45,9 +41,9 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     const x = e.source === window.parent && e.origin === around && e.data && e.data.mvBoost;
     if (Number.isFinite(x) && x >= 1) { gain = Math.min(3, x); apply(); }
   });
-  // Listening: 32 pitch bands, about 94 times a second
+  // 32 pitch bands, about 94 times a second. This cannot be turned back into sound
   const N = 2048, HOP = 512, BANDS = 32, win = Float32Array.from({ length: N }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / N));
-  function spectrum(x) {                                // plain in-place FFT, returns power per bin
+  function spectrum(x) {
     const re = new Float32Array(N), im = new Float32Array(N);
     for (let i = 0, j = 0; i < N; i++) { re[j] = x[i] * win[i]; let m = N >> 1; while (m >= 1 && j & m) { j ^= m; m >>= 1; } j |= m; }
     for (let len = 2; len <= N; len <<= 1) {
@@ -76,7 +72,7 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
       const stop = ear = () => { p.onaudioprocess = null; ear = null; track.stop(); c.close(); };
       p.onaudioprocess = e => {
         buf.copyWithin(0, HOP); buf.set(e.inputBuffer.getChannelData(0), N - HOP); n++;
-        zero = Math.min(zero, performance.timeOrigin + performance.now() - n * HOP / c.sampleRate * 1000);   // the least delayed call gives the true clock
+        zero = Math.min(zero, performance.timeOrigin + performance.now() - n * HOP / c.sampleRate * 1000);  // the least delayed call gives the true clock
         const s = spectrum(buf);
         for (let b = 0; b < BANDS; b++) { let t = 1e-9; for (let i = edges[b]; i < Math.max(edges[b] + 1, edges[b + 1]); i++) t += s[i]; out.push(Math.log(t)); }
         const done = n * HOP / c.sampleRate >= seconds;
@@ -90,7 +86,7 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     const x = e.source === window.parent && e.origin === around && e.data && e.data.mvListen;
     if (x && x.seconds > 0) listen(Math.min(95, +x.seconds || 0), String(x.id).slice(0, 40)); else if (x && ear) ear();
   });
-  setInterval(() => { if (gain > 1) apply(); }, 1000);  // ads and quality changes can swap the video element
+  setInterval(() => { if (gain > 1) apply(); }, 1000);  // ads and quality changes can replace the video element
   const hello = () => window.parent.postMessage({ mvBoost: 'ready', mvEars: 1 }, around);
   hello(); addEventListener('load', hello);
 }

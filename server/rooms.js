@@ -1,9 +1,8 @@
-// Samecast rooms: passes messages between the host of a session and the guests, so nobody connects to anybody else directly.
-// It keeps nothing. A room exists only while someone is in it.
+// Passes messages between the host and the guests of a session, so nobody connects to anybody directly. Stores nothing
 import { DurableObject } from 'cloudflare:workers';
 
 const GUESTS = 30, HOST_SILENT = 8000;
-const LIMIT = { host: { size: 150000, burst: 400, rate: 150 }, guest: { size: 4000, burst: 60, rate: 15 } };   // characters, messages at once, messages per second
+const LIMIT = { host: { size: 150000, burst: 400, rate: 150 }, guest: { size: 4000, burst: 60, rate: 15 } };  // size in characters, rate in messages per second
 
 export default {
   async fetch(req, env) {
@@ -43,7 +42,7 @@ export class Room extends DurableObject {
     this.heard.set(w, Date.now());
     if (!me.as) return this.enter(w, m);
     if (me.as === 'guest') { if (m.t === 'm') this.send(this.host(), { t: 'm', f: me.id, d: m.d }); return; }
-    // From the host: m = message to one guest or to everyone (*), in = this guest is part of the session now, shut = send this guest away
+    // From the host: m = message to one guest or all (*), in = guest accepted, shut = guest removed
     const text = m.t === 'm' ? JSON.stringify({ t: 'm', d: m.d }) : null;
     for (const g of this.guests()) {
       const a = g.deserializeAttachment();
@@ -60,7 +59,7 @@ export class Room extends DurableObject {
       if (old) {
         const seen = this.heard.get(old);
         if (seen == null) this.heard.set(old, Date.now());
-        // The same person coming back, or a host whose connection died without a word, makes room. Anyone else is refused
+        // Only the same person, or anyone once the host went silent, can replace the host
         if (old.deserializeAttachment().key !== key && !(seen != null && Date.now() - seen > HOST_SILENT)) { this.send(w, { t: 'taken' }); return this.end(w, 'taken'); }
         this.left(old); this.end(old, 'replaced');
       }
