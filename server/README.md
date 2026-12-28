@@ -11,18 +11,7 @@ The free plan allows about 28 hours of sessions a day, added up over all session
 
 ## Public source discovery
 
-The existing `GET /find?url=...` endpoint retains `title`, `files`, `players`, `frames` and `shown` and now returns `servers`: distinct publisher-declared alternatives (maximum six), each with `url`, `kind` (`embed` or `file`) and `label`.
-
-For example, an authorized publisher can expose its alternate public embeds in HTML:
-
-```html
-<div class="server-list">
-  <button data-server="HD 1" data-embed-url="/embed/demo-a">HD 1</button>
-  <button data-server="HD 2" data-embed-url="/embed/demo-b">HD 2</button>
-</div>
-```
-
-A published direct media link can use `data-video-url` instead. Samecast recognizes explicit source attributes in `.server-list`, `#servers`, or elements with `data-server` / `data-samecast-server`. Its embed must actually permit third-party framing; a direct media URL must be playable in the browser. This example is for publishers who provide authorized alternate sources. Ordinary pages still fall back to existing public metadata. No media is proxied through the Worker, and no JavaScript on the scanned page is executed.
+The `GET /find?url=...` endpoint returns public media and player candidates in `files`, `players`, `frames`, and `embeds`, along with the page `title` and embedding indicator `shown`. The frontend selects at most one compatible player or opens the original website; alternate-server collection and switching have been removed. No media is proxied through the Worker, and no JavaScript on the scanned page is executed.
 
 Deploy from this directory (for an existing Worker, keep its name, bindings, and migrations):
 

@@ -1,7 +1,7 @@
 // Passes messages between the host and the guests of a session, so nobody connects to anybody directly.
 // Everything is kept in memory and gone once the room is empty
 import { DurableObject } from 'cloudflare:workers';
-import { SELECTORS, collectServer, mediaAddress, mediaFile, playerAddress, structuredMedia } from './discovery.js';
+import { mediaAddress, mediaFile, playerAddress, structuredMedia } from './discovery.js';
 
 const SOCKETS = 60, SAME_IP = 12, HOST_SILENT = 8000;
 const LIMIT = { host: { size: 150000, burst: 400, rate: 150 }, guest: { size: 4000, burst: 60, rate: 15 } };  // size in characters, rate in messages per second
@@ -33,7 +33,6 @@ async function find(address) {
     if (res.status < 300 || res.status > 399 || !res.headers.get('Location')) break;
     u = new URL(res.headers.get('Location'), u);
   }
-  const servers = [];
   const type = res.headers.get('Content-Type') || '', files = new Set(), players = new Set(), tags = new Set(), frames = new Set(), embeds = new Set(), jsonBlocks = []; let title = '', name = '', json = '';
   const csp = /frame-ancestors([^;]*)/i.exec(res.headers.get('Content-Security-Policy') || '');
   const shown = res.ok && !res.headers.get('X-Frame-Options') && (!csp || /\s(\*|https:)(\s|$)/.test(csp[1]));
@@ -54,7 +53,6 @@ async function find(address) {
     let size = 0;
     const part = new TransformStream({ transform(c, t) { size += c.byteLength; if (size > 1500000) t.terminate(); else t.enqueue(c); } });
     const rewriter = new HTMLRewriter();
-    for (const selector of SELECTORS) rewriter.on(selector, { element(e) { collectServer(servers, e, resolve); } });
     await rewriter
       .on('meta', { element(e) {
         const k = (e.getAttribute('property') || e.getAttribute('name') || '').toLowerCase(), v = e.getAttribute('content') || '';
@@ -78,7 +76,7 @@ async function find(address) {
     }
   }
   for (const x of tags) files.add(x);  // what the page names as its video comes before what merely appears in it
-  return { title: (title || name).trim().slice(0, 200), files: [...files], players: [...players], frames: [...frames], embeds: [...embeds], servers, shown };
+  return { title: (title || name).trim().slice(0, 200), files: [...files], players: [...players], frames: [...frames], embeds: [...embeds], shown };
 }
 
 export default {
@@ -89,7 +87,7 @@ export default {
       if (!known) return new Response('Not allowed from this site', { status: 403 });
       const headers = { 'Access-Control-Allow-Origin': site, Vary: 'Origin' };
       if (tooMany('find ' + ip, 30)) return new Response('Too many', { status: 429, headers });
-      try { return Response.json(await find(url.searchParams.get('url')), { headers }); } catch { return Response.json({ title: '', files: [], players: [], frames: [], embeds: [], servers: [], shown: null }, { headers }); }
+      try { return Response.json(await find(url.searchParams.get('url')), { headers }); } catch { return Response.json({ title: '', files: [], players: [], frames: [], embeds: [], shown: null }, { headers }); }
     }
     if (!code) return new Response('Samecast rooms', { status: url.pathname === '/' ? 200 : 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
