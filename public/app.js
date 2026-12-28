@@ -20,6 +20,13 @@ function parse(raw) {
   if (!s) return null;
   const mine = /^local:(\d{1,15}):([^\s]{1,600})$/.exec(s);
   if (mine) { const n = tidy(decodeName(mine[2]), 200); return n ? { kind: 'local', ref: mine[1] + ':' + n, label: n.replace(/\.\w{2,4}$/, ''), url: s, file: n, size: +mine[1] } : null; }
+  if (s.startsWith('embed:')) {
+    try {
+      const e = new URL(s.slice(6));
+      if (e.protocol !== 'https:' || e.username || e.password || e.port || e.origin === location.origin || APART.test(e.hostname) || e.href.length > 1500) throw Error();
+      return { kind: 'embed', ref: e.href, label: e.hostname, url: 'embed:' + e.href };
+    } catch { return { error: 'This embedded player address is not supported.' }; }
+  }
   const apart = s.startsWith('window:'); if (apart) s = s.slice(7);
   if (/^[A-Za-z0-9_]{3,25}$/.test(s)) s = 'https://www.twitch.tv/' + s;
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
@@ -115,7 +122,7 @@ async function mount(t) {
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
   t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
-  const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
+  const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); resumeSource(t); paint(); };
   if (t.ask && !trusted.has(t.ask)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => { trust(t.ask); mount(t); };
     say(t, `This link includes content from ${t.ask}. Only show it if you trust that site.`); t.noteEl.append(b); return;
@@ -173,7 +180,7 @@ async function mount(t) {
       },
       onStateChange(e) { if (e.data === 1) { const d = y.getVideoData?.() || {}; name(t, d.title); t.isLive = t.kind === 'ytlive' || !!d.isLive; t.room = d.isLive === false ? null : d.video_id || (t.kind === 'yt' ? t.ref : null); started(); chat(); } },
       onAutoplayBlocked() { if (live()) { t.playing = false; say(t, 'Your browser blocked autoplay. Press play.'); paint(); } },
-      onError(e) { if (live()) { t.playing = false; say(t, why[e.data] || 'YouTube could not play this video.', t.url, e.data === 101 || e.data === 150); paint(); } }
+      onError(e) { if (live() && ([101, 150, 153].includes(e.data) || !nextSource(t))) { t.playing = false; say(t, why[e.data] || 'YouTube could not play this video.', t.url, e.data === 101 || e.data === 150); paint(); } }
     } }));
   } else if (t.kind === 'tw' || t.kind === 'twvod') {
     const who = t.kind === 'tw' ? { channel: t.ref } : { video: 'v' + t.ref };
@@ -257,20 +264,31 @@ async function mount(t) {
       else { toast(`${t.label} caught up with the recording. Back to live.`); goLive(t); }
     });
     on(T.PLAYBACK_BLOCKED, () => { t.playing = false; say(t, 'Twitch blocked autoplay. Press play.'); paint(); });
-    on(T.OFFLINE, () => { if (!t.past) say(t, t.label + ' is offline.'); });
+    on(T.OFFLINE, () => { if (!t.past && !nextSource(t)) say(t, t.label + ' is offline.'); });
     on(T.ONLINE, () => say(t, ''));
   } else if (t.kind === 'twclip') plain(frame('https://clips.twitch.tv/embed?' + new URLSearchParams({ clip: t.ref, parent: HOST, autoplay: true, muted: true })));
   else if (t.kind === 'kick') plain(frame(`https://player.kick.com/${t.ref}?autoplay=true&muted=${t.muted || !awake()}`));
   else if (t.kind === 'frame') plain(frame(t.ref));
+  else if (t.kind === 'embed') {
+    // The publisher's player is rendered as-is. Its frame policy still applies.
+    plain(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation'));
+  }
   else if (t.kind === 'other' && !t.looked && SET.rooms) {
     t.looked = true; say(t, `Looking for the video on ${new URL(t.url).host}…`);
-    const got = await findVideo(t.url); if (!live()) return;
-    if (got) { Object.assign(t, got); name(t); changed(); }
+    const page = t.url, got = await findVideo(page); if (!live()) return;
+    if (got) {
+      t.page = page; t.sources = got.sources; t.sourceTitle = got.title; t.sourceNum = Math.max(0, Math.min(t.restoreSource || 0, got.sources.length - 1));
+      setSource(t, t.sourceNum); changed();
+    }
     mount(t);
   } else if (t.kind === 'other') {
     plain(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation')); say(t, 'If this stays blank, the site does not allow being shown elsewhere.');
     if (/^https:/.test(t.url)) { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Use its own window'; b.onclick = () => { if (locked()) return; Object.assign(t, parse('window:' + t.url)); t.ask = null; name(t); mount(t); changed(); }; t.noteEl.append(b); }
-    setTimeout(() => live() && say(t, ''), 15000);
+    setTimeout(() => {
+      if (!live()) return;
+      const b = t.noteEl.querySelector('button'); say(t, '');
+      if (b) { t.noteEl.append(b); t.noteEl.hidden = false; t.noteEl.classList.add('calm'); }
+    }, 15000);
   } else if (t.kind === 'site') { box(card(t)); wants(); }
   else {
     const own = t.kind === 'local', file = own && files.get(t.ref);
@@ -283,7 +301,7 @@ async function mount(t) {
     Object.assign(v, { controls: true, muted: true, autoplay: true, playsInline: true });
     box(v);
     let hls, src;
-    const bad = () => { if (live() && t.from) { Object.assign(t, parse('window:' + t.from), { from: null }); name(t); mount(t); changed(); } else if (live()) { t.playing = false; if (own) say(t, 'Your browser cannot play this file. MP4 with H.264 video, WebM and MP3 work everywhere.'); else say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
+    const bad = () => { if (!live() || nextSource(t)) return; if (!guest() && t.from) { Object.assign(t, parse('window:' + t.from), { from: null, sourceResume: null }); name(t); mount(t); changed(); } else if (live()) { t.playing = false; if (own) say(t, 'Your browser cannot play this file. MP4 with H.264 video, WebM and MP3 work everywhere.'); else say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
     v.onloadedmetadata = () => {
       if (!live()) return;
       t.el.classList.toggle('tune', !v.videoWidth);
@@ -315,18 +333,52 @@ async function mount(t) {
   }
 }
 
-// Asks our server what video a page offers. The best answer first: a site we know, a file, a player, and otherwise the page in its own window
+// Ask the Worker only for public, explicitly published sources. An arbitrary
+// collection of iframes or quality variants does not imply alternate servers.
+const SOURCE_LIMIT = 6;
+function discoverCandidate(raw, type) {
+  if (typeof raw !== 'string' || raw.length > 1500) return null;
+  let u; try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.origin === location.origin) return null;
+  const i = parse(u.href);
+  if (!i || i.error || i.kind === 'site' || i.kind === 'local') return null;
+  if (type === 'file') return i.kind === 'file' ? i : null;
+  if (i.kind !== 'other') return i;
+  if (type !== 'embed') return null;
+  const e = parse('embed:' + u.href);
+  return e.error ? null : e;
+}
+function discoveryResult(r, page) {
+  if (!r || typeof r !== 'object' || r.shown === null) return null;
+  const title = tidy(r.title, 90), explicit = [], seen = new Set();
+  for (const x of Array.isArray(r.servers) ? r.servers.slice(0, SOURCE_LIMIT * 2) : []) {
+    if (!x || !['embed', 'file'].includes(x.kind)) continue;
+    const info = discoverCandidate(x.url, x.kind);
+    if (!info || seen.has(info.url)) continue;
+    seen.add(info.url);
+    explicit.push({ info, label: tidy(x.label, 50) || 'Server ' + (explicit.length + 1) });
+    if (explicit.length === SOURCE_LIMIT) break;
+  }
+  if (explicit.length) return { title, sources: explicit };
+  const list = k => Array.isArray(r[k]) ? r[k].slice(0, 12) : [];
+  // Legacy /find responses and ordinary pages: select ONE best candidate,
+  // never silently treat unrelated media or alternate encodings as servers.
+  for (const [urls, type] of [[list('players'), 'known'], [list('frames'), 'known'], [list('files'), 'file'], [list('players'), 'embed']]) {
+    for (const raw of urls) {
+      const info = discoverCandidate(raw, type);
+      if (info) return { title, sources: [{ info, label: 'Server 1' }] };
+    }
+  }
+  if (r.shown && !net) return null;
+  const w = parse('window:' + page);
+  return w.error ? null : { title, sources: [{ info: w, label: 'Original website' }] };
+}
 async function findVideo(url) {
-  let r; try { r = await (await fetch(SET.rooms.replace(/\/+$/, '') + '/find?url=' + encodeURIComponent(url), { signal: AbortSignal.timeout(9000) })).json(); } catch { return null; }
-  const label = tidy(r.title, 90), titled = x => label ? { ...x, label } : x;
-  for (const p of [...r.players || [], ...r.frames || []]) {  // frames count only when they come from a service we support
-    const i = parse(p); if (i && !i.error && KINDS.test(i.kind) && i.kind !== 'site') return i; }
-  for (const f of r.files || []) { const i = parse(f); if (i?.kind === 'file') return titled({ ...i, from: url }); }
-  if (r.shown === null) return null;
-  const p = !net && (r.players || []).map(parse).find(i => i?.kind === 'other' && /embed|player|video/i.test(i.url));
-  if (p) { trust(new URL(p.url).host); return titled(p); }
-  if (r.shown && !net) return null;  // the page may be shown here as it is
-  const w = parse('window:' + url); return w.error ? null : titled(w);
+  try {
+    const response = await fetch(SET.rooms.replace(/\/+$/, '') + '/find?url=' + encodeURIComponent(url), { signal: AbortSignal.timeout(9000) });
+    if (!response.ok) return null;
+    return discoveryResult(await response.json(), url);
+  } catch { return null; }
 }
 
 /* Files from this device. They are never uploaded: everyone plays their own copy */
@@ -387,22 +439,26 @@ function openSite(t) {
 }
 function card(t) {
   const c = t.card ||= document.createElement('div'), on = t.far && Date.now() - (t.seen || 0) < 3000, p = document.createElement('p'), b = document.createElement('button'), h = document.createElement('b');
-  const key = [t.label, on, bridge, t.moved, guest(), t.inside, t.far?.ad].join(); if (t.cardKey === key) return c;
+  const quiet = t.joined === 'yes' && Date.now() - t.joinedAt > 8000, key = [t.label, on, bridge, t.moved, guest(), t.inside, t.far?.ad, t.joined, quiet].join(); if (t.cardKey === key) return c;
   t.cardKey = key; c.className = 'site'; h.textContent = t.label; b.type = 'button'; b.className = 'main';
-  b.textContent = t.moved ? 'Follow the host' : on ? 'Show its window' : 'Open it'; b.onclick = () => openSite(t);
+  b.textContent = t.moved ? 'Follow the host' : on ? 'Show its window' : 'Open original website'; b.onclick = () => openSite(t);
   p.textContent = t.moved ? 'The host moved to another page, like the next episode.'
     : on && t.far.ad ? (guest() ? 'An ad is playing. You catch up with the others afterwards.' : 'An ad is playing. The others wait until it is over.')
     : on ? 'Playing in its own window. Pause and move it from here or there, everyone in the session follows the host.'
     : t.inside ? `The video sits in a player from ${t.inside}. Click the Samecast button of your browser on that page once more to allow it.`
+    : t.joined === 'no' ? 'This page could not be connected. Click the Samecast button of your browser on it once more, and allow it when your browser asks.'
+    : t.joined ? (quiet ? 'Connected, but no video was found yet. Start it there. If it already plays, click the Samecast button on that page once more.' : 'Connected. Start the video in its window.')
     : bridge ? 'Opens in its own window, with your own account. The first time on each site, start the video there and click the Samecast button of your browser.'
-    : 'Opens in its own window, with your own account. To keep it in time with the others, get the companion extension in Settings.';
+    : 'Watch in its original window without an extension. The optional companion allows synchronized controls on supported sites.';
   c.replaceChildren(h, p, b); return c;
 }
 addEventListener('message', e => {
   const m = e.source === window && e.origin === location.origin && e.data?.mvSite; if (!m) return;
   if (m.k === 'ready') { bridge = true; wants(); tiles.forEach(t => t.kind === 'site' && card(t)); return; }
+  if (m.k === 'offer') return offered(m);
   const t = tiles.find(t => t.kind === 'site' && t.sid === m.id); if (!t) return;
-  if (m.k === 'gone') { t.far = t.api = null; t.playing = false; card(t); clock(t); paint(); poke(); return; }
+  if (m.k === 'joined' || m.k === 'refused') { t.joined = m.k === 'joined' ? 'yes' : 'no'; t.joinedAt = Date.now(); t.inside = ''; card(t); return; }
+  if (m.k === 'gone') { t.joined = ''; t.far = t.api = null; t.playing = false; card(t); clock(t); paint(); poke(); return; }
   if (m.k === 'inside') { t.inside = tidy(m.host, 60); card(t); return; }
   if (m.k !== 'state') return;
   t.seen = Date.now(); const first = !t.api;
@@ -417,6 +473,30 @@ addEventListener('message', e => {
   if (m.title && !guest() && tidy(m.title, 90) !== t.label) name(t, tidy(m.title, 90));
   card(t); if (first) paint();
 });
+// Addresses added by the button end up in shared links, so codes that look private stay out
+function publicUrl(raw) {
+  const u = new URL(raw); u.username = u.password = '';
+  for (const [k, v] of [...u.searchParams]) if (/token|auth(?!or)|sess|secret|passw|pwd|signature|jwt|csrf|nonce|api_?key|credential|ticket|e-?mail/i.test(k) || /^(sid|key|sig|code|state|pass|otp)$/i.test(k)
+    || /^[\w.+\/=-]{32,}$/.test(v) && /\d/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v) || /^[0-9a-f]{32,}$/i.test(v)) u.searchParams.delete(k);
+  if (!/^#!?\/[^=]*$/.test(u.hash)) u.hash = '';  // some sites keep the page itself there
+  return u.href.replace(/[\s,]/g, encodeURIComponent);
+}
+// The person is looking at the other page now, so wait until they are back
+const later = text => document.hidden ? addEventListener('visibilitychange', () => toast(text), { once: true }) : toast(text);
+// The extension's button was clicked on a page that is not here yet
+function offered(m) {
+  if (!Number.isInteger(m.tab) || !/^https:\/\//.test(m.url)) return;
+  if (guest()) return later('Only the host can add pages to the session.');
+  let url; try { url = publicUrl(m.url); } catch { return; }
+  const own = parse(url); if (!own || own.error) return later(own?.error || 'That page could not be added.');
+  if (!/^(other|site|file)$/.test(own.kind)) { if (add(own.url)) later('Added. This one plays here, so you can close its page.'); return; }
+  const info = parse('window:' + url), label = tidy(m.title, 90) || info.label;
+  let t = tiles.find(t => (['other', 'file', 'embed', 'frame'].includes(t.kind)) && publicUrl(t.page || t.from || t.url.replace(/^embed:/, '')) === url);  // shown in the grid until now
+  if (t) { t.sources = [{ info, label: 'Original website' }]; t.sourceNum = 0; t.sourceTitle = label; t.sourceResume = null; t.page = null; setSource(t, 0); layout(); mount(t); }
+  else { const had = tiles.length; if (!add('window:' + url) || tiles.length === had) return; t = tiles[had]; }
+  name(t, label); changed();  // tells the extension about this tile before it is connected
+  link({ k: 'took', tab: m.tab, id: t.sid });
+}
 link({ k: 'hi' });  // the extension may have started first
 setInterval(() => { for (const t of tiles) if (t.kind === 'site') card(t); }, 1500);
 
@@ -537,6 +617,7 @@ function clock(t) {
   const { time, gone, tog, now } = t.ui, bar = t.bar, move = canMove(t);
   put(time, 'hidden', !move);
   if (!move) return put(gone, 'hidden', true);
+  resumeSource(t);
   let w, still; try { w = t.api.where(); still = t.api.paused(); } catch { return; }
   if (!t.isLive) {
     icon(tog, still ? 'play' : 'pause', still ? 'Resume' : 'Pause');
@@ -654,8 +735,8 @@ function volume(t) { const o = t.el.querySelector('.strip output'); o.hidden = !
 function boostLook() {
   const s = $('boState');
   if (booster) { s.textContent = 'Installed. Kick, Bilibili and streaming sites stay in time with the session, streams can be matched by sound, and volume sliders go up to 300%. Quiet and normal sounds only get louder; peaks that would distort are held back.'; return; }
-  s.textContent = 'Keeps Kick, Bilibili and streaming sites in time with the session, lets each stream go up to 300% volume, and lines up streams of the same event by sound. A page cannot do this alone, so it needs a small browser extension: ';
-  const a = document.createElement('a'); a.href = 'samecast-companion.zip'; a.download = ''; a.textContent = 'download it'; s.append(a, ', unzip it, then open chrome://extensions, turn on Developer mode, press “Load unpacked” and pick the folder. A tab-wide booster extension works here too, but raises every stream together.');
+  s.textContent = 'Optional for advanced synchronization, sound matching and volume up to 300%. Public embeds and allowed media files play without it. For advanced features: ';
+  const a = document.createElement('a'); a.href = 'samecast-companion.zip'; a.download = ''; a.textContent = 'download it'; s.append(a, ', unzip it, then open chrome://extensions, turn on Developer mode, press “Load unpacked” and pick the folder. Click its button on a video page to connect it to Samecast. A tab-wide booster extension works here too, but raises every stream together.');
 }
 boostLook();
 
@@ -715,11 +796,11 @@ function icon(b, i, label, of) {
   if (label) { const full = of ? `${label}: ${of}` : label; put(b, 'title', label); if (b.getAttribute('aria-label') !== full) b.setAttribute('aria-label', full); }
 }
 function make(info) {
-  const t = { ...info, id: ++seq, sid: crypto.randomUUID?.() || String(Math.random()), muted: !!(opt.solo && focus), auto: !!(opt.solo && focus), vol: 80, playing: false };
+  const t = { ...info, sources: [], sourceNum: 0, id: ++seq, sid: crypto.randomUUID?.() || String(Math.random()), muted: !!(opt.solo && focus), auto: !!(opt.solo && focus), vol: 80, playing: false };
   const el = t.el = document.createElement('article');
   el.className = 'tile';
   const key = (k, icon, cls = '') => `<button type="button" data-k="${k}" class="${cls}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[icon]}</svg></button>`;
-  el.innerHTML = `<div class="fit"></div><div class="strip" draggable="true"><b></b><pre class="stats" hidden></pre>
+  el.innerHTML = `<div class="fit"></div><div class="strip" draggable="true"><b></b><button type="button" data-k="servers" class="server-btn" hidden aria-haspopup="dialog"></button><button type="button" data-k="original" hidden aria-label="Open original website"><svg viewBox="0 0 24 24" aria-hidden="true">${I.out}</svg></button><pre class="stats" hidden></pre>
     <div class="time" hidden><button type="button" class="tog q"></button><button type="button" class="b30 q" title="Back 30 seconds">-30</button><button type="button" class="b10 q" title="Back 10 seconds">-10</button><input class="q" type="range" step="1" aria-label="Position in the stream"><button type="button" class="fwd q" title="Forward 10 seconds">+10</button><button type="button" class="now"></button></div>
     <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q"></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}${key('mute', 'on')}</div>`;
   { const n = document.createElement('div'); n.className = 'note'; n.hidden = true; if (t.kind.startsWith('tw')) el.querySelector('b').after(n); else el.append(n); }  // a note over the player would pause Twitch
@@ -727,7 +808,9 @@ function make(info) {
   t.k = Object.fromEntries([...el.querySelectorAll('[data-k]')].map(b => [b.dataset.k, b]));
   t.range.oninput = () => { t.vol = +t.range.value; if (t.muted && t.vol) setMuted(t, false); else sound(t); };
   t.k.mute.onclick = () => setMuted(t, !t.muted);
-  t.k.re.onclick = () => mount(t);
+  t.k.re.onclick = () => { t.failedSources = null; if (t.kind === 'other') t.looked = false; mount(t); };
+  t.k.servers.onclick = () => showSources(t);
+  t.k.original.onclick = () => popup(t.page || t.ref, Math.min(1280, screen.availWidth - 80), Math.min(760, screen.availHeight - 80));
   t.k.big.onclick = () => setFocus(focus === t ? null : t);
   t.k.del.onclick = () => remove(t);
   const q = c => el.querySelector(c), bar = q('.time input');
@@ -761,7 +844,7 @@ function make(info) {
 let drag = null;
 function name(t, s) {
   if (s) t.label = s;
-  t.el.querySelector('b').textContent = t.label;
+  t.el.querySelector('.strip b').textContent = t.label;
   t.el.setAttribute('aria-label', t.label);
 }
 function popup(url, w = 420, h = 720, x, y) {
@@ -771,7 +854,7 @@ function popup(url, w = 420, h = 720, x, y) {
   toast('Your browser blocked the new window. Allow pop-ups for this site, or use a tab.', 'Open in a tab', () => { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.click(); });
 }
 function say(t, text, link, own) {
-  t.noteEl.hidden = !text; t.noteEl.textContent = text;
+  t.noteEl.hidden = !text; t.noteEl.textContent = text; t.noteEl.classList.remove('calm');
   if (text && link) { const a = document.createElement('a'); a.href = link; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open the original'; t.noteEl.append(' ', a);
     if (own) {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Play in its own window';
@@ -780,7 +863,7 @@ function say(t, text, link, own) {
     }
   }
 }
-function add(text, restoring) {
+function add(text, restoring, restoreSource = 0) {
   if (guest() && !restoring) { if (!speak(text)) return 0; toast('Sent to the host.'); return 1; }
   const bad = []; let n = 0, pending = 0;
   for (const part of text.split(/[\s,]+(?=\S)/).filter(s => s.trim())) {
@@ -789,8 +872,8 @@ function add(text, restoring) {
     if (info.at && ytKey()) { fromChannel(info.at); n++; pending++; continue; }
     if (info.error) { bad.push(info.error); continue; }
     if (tiles.length >= MAX) { bad.push(`${MAX} streams is the limit.`); break; }
-    const t = make(info);
-    if (/^(other|file)$/.test(info.kind)) { const h = new URL(info.url).host; if (restoring) t.ask = h; else trust(h); }
+    const t = make(info); t.restoreSource = restoreSource;
+    if (/^(other|file|embed)$/.test(info.kind)) { const h = new URL(info.kind === 'embed' ? info.ref : info.url).host; if (restoring) t.ask = h; else trust(h); }
     tiles.push(t); stage.append(t.el); n++;
   }
   if (n > pending) { layout(); tiles.slice(-(n - pending)).forEach(mount); if (!restoring) changed(); }
@@ -814,6 +897,69 @@ function setFocus(t) {
   focus = t;
   changed();
 }
+
+/* Detected servers: keep the tile, replace only its player. */
+function setSource(t, n) {
+  const src = t.sources[n]; if (!src) return;
+  const { info } = src;
+  Object.assign(t, { start: 0, file: null, from: null, ask: null, looked: true, room: null, card: null, cardKey: null, joined: '', moved: false, inside: '', seen: 0, want: false, hid: false, over: false, before: null, low: null }, info);
+  t.sourceNum = n;
+  if (info.kind === 'file') t.from = t.page;
+  if (['file', 'embed', 'other'].includes(info.kind)) t.ask = new URL(info.ref).host;
+  if (t.kind.startsWith('tw')) t.el.querySelector('.strip b').after(t.noteEl); else t.el.append(t.noteEl);
+  t.fit.removeAttribute('style'); rooms.get(t)?.remove(); rooms.delete(t);
+  name(t, t.sourceTitle || info.label);
+}
+function switchSource(t, n, manual = true) {
+  if (guest() || !tiles.includes(t) || !t.sources[n] || n === t.sourceNum) return false;
+  if (manual) t.failedSources = null;
+  try { const w = t.api?.where?.(); if (w && !t.isLive && w.end > 0 && Number.isFinite(w.pos)) t.sourceResume = { pos: w.pos, paused: t.api.paused() }; } catch {}
+  setSource(t, n); if (['embed', 'frame', 'site'].includes(t.kind)) t.sourceResume = null; layout(); mount(t); changed();
+  return true;
+}
+function resumeSource(t) {
+  const resume = t.sourceResume;
+  if (!resume || guest()) return;
+  if (t.isLive || t.kind === 'tw') { t.sourceResume = null; return; }
+  try {
+    const w = t.api?.where?.(); if (!w || !(w.end > 0)) return;
+    t.sourceResume = null;
+    if (resume.pos < w.end) t.api.seek(resume.pos, resume.paused);
+    if (resume.paused) t.api.pause();
+  } catch {}
+}
+function nextSource(t) {
+  if (guest() || t.sources.length < 2) return false;
+  (t.failedSources ||= new Set()).add(t.sourceNum);
+  for (let step = 1; step < t.sources.length; step++) {
+    const i = (t.sourceNum + step) % t.sources.length;
+    if (t.failedSources.has(i)) continue;
+    toast('Playback failed. Trying ' + t.sources[i].label + '.');
+    return switchSource(t, i, false);
+  }
+  return false;
+}
+function paintSourceControls(t) {
+  const b = t.k.servers, count = t.sources.length;
+  b.hidden = guest() || count < 2 || t.kind === 'site';
+  const label = b.hidden ? '' : 'Choose server: ' + t.sources[t.sourceNum]?.label;
+  put(b, 'textContent', b.hidden ? '' : (t.sourceNum + 1) + '/' + count);
+  put(b, 'title', label);
+  if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
+  t.k.original.hidden = t.kind === 'site' || (!t.page && !['other', 'embed'].includes(t.kind));
+}
+function showSources(t) {
+  if (guest() || t.sources.length < 2) return;
+  const list = $('sourceList');
+  list.replaceChildren(...t.sources.map((src, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = src.label; b.setAttribute('aria-pressed', String(i === t.sourceNum));
+    b.onclick = () => { $('sourceDialog').close(); switchSource(t, i); };
+    return b;
+  }));
+  $('sourceDialog').showModal();
+}
+$('sourceClose').onclick = () => $('sourceDialog').close();
 
 /* Layout */
 function pack(n, w, h) {
@@ -912,7 +1058,8 @@ function paint() {
     icon(t.k.mute, t.muted ? 'off' : 'on', (t.muted ? 'Unmute' : 'Mute') + (t.kind === 'kick' && !t.api ? ' (reloads)' : ''), t.label);
     icon(t.k.big, t === focus ? 'grid' : 'big', t === focus ? 'Back to grid' : 'Make large', t.label);
     lab(t.k.re, 'Reload'); lab(t.k.del, 'Remove'); lab(t.range, 'Volume');
-    t.k.mute.hidden = t.range.hidden = !t.api; volume(t); if (t.kind === 'kick') t.k.mute.hidden = false; if (t.kind === 'site') t.k.re.hidden = true;
+    t.k.mute.hidden = t.range.hidden = !t.api; volume(t); if (t.kind === 'kick') t.k.mute.hidden = false; t.k.re.hidden = t.kind === 'site';
+    paintSourceControls(t);
     t.k.big.hidden = tiles.length < 2;
     put(t.strip, 'title', tiles.length > 1 && t !== focus ? 'Click to make large, drag to swap' : '');
   }
@@ -1260,7 +1407,7 @@ $('lGo').onclick = () => lineup ? lineStop() : lineStart();
 
 /* Sessions */
 const PEER = {};
-const SES = { label: 'Session' }, ROOM = 30, KINDS = /^(yt|ytlist|ytlive|tw|twvod|twclip|kick|frame|local|site)$/;
+const SES = { label: 'Session' }, ROOM = 30, KINDS = /^(yt|ytlist|ytlive|tw|twvod|twclip|kick|frame|embed|local|site)$/;
 let net = null, unread = 0;  // { role, code, name, peer, people, log, ... }
 const guest = () => net?.role === 'guest';
 const locked = () => guest() && (toast('Only the host can do that.'), true);
@@ -1480,13 +1627,13 @@ function whereIs(t) {
     return { m: 'at', p, pos: tw && !t.cast ? null : w.pos, back: t.isLive && !tw ? w.end - w.pos : null, end: t.isLive && !tw ? w.end : null, past: !!t.past, cast: t.cast, r: t.isLive ? null : a.speed?.(), d: t.isLive ? null : w.end };
   } catch { return null; }
 }
-const state = () => ({ k: 'state', at: Date.now(), tiles: tiles.map(t => ({ i: t.sid, u: t.url, s: whereIs(t) })) });
+const state = () => ({ k: 'state', at: Date.now(), tiles: tiles.map(t => ({ i: t.sid, u: t.url, ...(t.page ? { page: t.page } : {}), ...(t.sources.length > 1 && t.kind !== 'site' ? { a: t.sources.map(x => x.info.url), labels: t.sources.map(x => x.label), n: t.sourceNum } : {}), s: whereIs(t) })) });
 const poke = () => { if (net?.role === 'host') [0, 60, 250].forEach(ms => setTimeout(() => net?.role === 'host' && publish(true), ms)); };
 function publish(now) {
   const n = net, at = Date.now(), m = state();
   const same = !now && n.last && n.last.m.tiles.length === m.tiles.length && m.tiles.every((x, i) => {
     const y = n.last.m.tiles[i], a = x.s, b = y.s;
-    if (x.i !== y.i || !a !== !b) return false;
+    if (x.i !== y.i || x.u !== y.u || !a !== !b) return false;
     return !a || a.m === b.m && a.p === b.p && a.r === b.r && !!a.cast === !!b.cast && (a.m !== 'at' || a.pos == null || b.pos == null || Math.abs(a.pos - b.pos - (b.p ? 0 : (at - n.last.at) / 1000)) < .3);
   });
   if (same && at - n.last.at < 2000) return;
@@ -1570,19 +1717,36 @@ function mirror(list, got) {
   for (const x of list.slice(0, MAX)) {
     if (!x || typeof x.i !== 'string' || typeof x.u !== 'string') continue;
     let t = tiles.find(t => t.sid === x.i);
-    if (!t) {
+    if (!t || (t.said !== x.u && !(t.kind === 'site' && parse(x.u.replace(/\s/g, ''))?.kind === 'site'))) {
+      const previous = t;
       let info = parse(x.u.replace(/\s/g, ''));
       if (info?.kind === 'other') info = parse('window:' + info.url);  // a link to click, never loaded by itself
       if (!info || info.error || !(KINDS.test(info.kind) || info.kind === 'file')) continue;
-      if (info.kind === 'file' && !trusted.has(new URL(info.url).host)) {  // any server can host a file, and would see the guest's IP address
-        const h = new URL(info.url).host;
-        if (!asked.has(h)) { asked.add(h); toast(`The host added a video file from ${h}. Playing it shows that site your IP address.`, 'Play it', () => trust(h)); }
+      if (['file', 'embed'].includes(info.kind) && !trusted.has(new URL(info.ref).host)) {  // any server can host a file, and would see the guest's IP address
+        const h = new URL(info.ref).host;
+        if (!asked.has(h)) { asked.add(h); toast(`The host added a media source from ${h}. Playing it shows that site your IP address.`, 'Play it', () => trust(h)); }
         continue;
       }
-      t = make(info); t.sid = x.i; fresh.push(t);
+      t = make(info); t.sid = x.i;
+      if (previous) { t.muted = previous.muted; t.vol = previous.vol; t.auto = previous.auto; if (focus === previous) focus = t; }
+      fresh.push(t);
     }
     else if (t.kind === 'site' && x.u !== t.said) { const info = parse(x.u.replace(/\s/g, '')); if (info?.kind === 'site') { if (plainPath(info.ref) !== plainPath(t.ref)) { t.ref = info.ref; t.url = info.url; t.moved = !!t.far; } card(t); } }
     t.said = x.u; next.push(t);
+    if (typeof x.page === 'string' && x.page.length < 1500) {
+      try { const page = new URL(x.page); if (page.protocol === 'https:' && !page.username && !page.password) t.page = page.href; } catch {}
+    } else t.page = null;
+    if (Array.isArray(x.a) && x.a.length <= SOURCE_LIMIT && Number.isInteger(x.n) && x.a[x.n] === x.u) {
+      const candidates = x.a.map((raw, i) => {
+        if (typeof raw !== 'string' || raw.length > 1500) return null;
+        const info = parse(raw);
+        if (!info || info.error || ['other', 'site', 'local'].includes(info.kind)) return null;
+        return { info, label: tidy(Array.isArray(x.labels) ? x.labels[i] : '', 50) || 'Server ' + (i + 1) };
+      });
+      if (candidates.every(Boolean) && new Set(candidates.map(c => c.info.url)).size === candidates.length) {
+        t.sources = candidates; t.sourceNum = x.n;
+      } else { t.sources = []; t.sourceNum = 0; }
+    } else { t.sources = []; t.sourceNum = 0; }
     const s = x.s, num = v => typeof v === 'number' && isFinite(v) ? v : null;
     t.sync = s && typeof s === 'object' ? {
       m: s.m, p: !!s.p, pos: num(s.pos), back: num(s.back), past: !!s.past, r: num(s.r), d: num(s.d), end: num(s.end), lag: num(s.lag), got,
@@ -1844,13 +2008,35 @@ setInterval(() => { if ($('who').open && !document.hidden && Date.now() - whoAt 
 
 /* The address bar holds the set of streams */
 let mine = '';
-const hash = () => tiles.length ? '#s=' + tiles.map(t => encodeURIComponent(t.url)).join('|') + (focus ? '&f=' + (tiles.indexOf(focus) + 1) : '') : '';
+const hash = () => tiles.length ? '#s=' + tiles.map(t => t.kind !== 'site' && !t.page && t.sources.length > 1
+  ? t.sources.map(x => encodeURIComponent(x.info.url)).join('||')
+  : encodeURIComponent(t.kind === 'site' ? t.url : t.page || t.url)).join('|') + (focus ? '&f=' + (tiles.indexOf(focus) + 1) : '') + (tiles.some(t => t.sourceNum) ? '&v=' + tiles.map(t => (t.sourceNum || 0) + 1).join('.') : '') : '';
+function groups(list) {
+  const out = []; let more = false;
+  for (const s of list.split(/\||%7C/i)) { if (!s) more = true; else { if (more && out.length) out[out.length - 1].push(s); else out.push([s]); more = false; } }
+  return out;
+}
 function load(h) {
   const m = /^#s=([^&]*)(?:&f=(\d+))?/.exec(h);
   if (!m) return;
   for (const t of tiles.splice(0)) { t.run++; clearTimeout(t.timer); t.api?.stop?.(); t.el.remove(); }
   focus = null;
-  for (const s of m[1].split(/\||%7C/i)) { try { add(decodeURIComponent(s).replace(/[\s,]/g, encodeURIComponent), true); } catch {} }
+  const choices = (/[&]v=([0-9.]+)/.exec(h)?.[1] || '').split('.');
+  for (const [i, group] of groups(m[1]).entries()) {
+    try {
+      const choice = Math.max(0, Math.min(SOURCE_LIMIT - 1, (+choices[i] || 1) - 1));
+      if (group.length > 1) {
+        const names = [...new Set(group.slice(0, SOURCE_LIMIT).map(raw => decodeURIComponent(raw).replace(/[\s,]/g, encodeURIComponent)))];
+        const candidates = names.map(parse).filter(info => info && !info.error)
+          .filter((info, i, all) => all.findIndex(x => x.url === info.url) === i)
+          .map((info, i) => ({ info, label: 'Server ' + (i + 1) }));
+        if (!candidates.length) continue;
+        const n = Math.min(choice, candidates.length - 1), had = tiles.length;
+        add(candidates[n].info.url, true);
+        if (tiles.length > had) { tiles[had].sources = candidates; tiles[had].sourceNum = n; }
+      } else add(decodeURIComponent(group[0]).replace(/[\s,]/g, encodeURIComponent), true, choice);
+    } catch {}
+  }
   if (m[2] && tiles.length > 1) focus = tiles[m[2] - 1] || null;
   changed();
 }
@@ -1971,7 +2157,7 @@ setInterval(() => {
 {
   let raf; new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => layout(false, true)); }).observe(stage);
   document.querySelectorAll('[data-i]').forEach(b => icon(b, b.dataset.i, b.title));
-  const last = store.get('last', ''), n = last ? last.split('|').length : 0;
+  const last = store.get('last', ''), n = groups(last.replace(/^#s=|&.*$/g, '')).length;
   if (n) { $('again').hidden = false; $('again').textContent = n > 1 ? `Reopen your last ${n} streams` : 'Reopen your last stream'; $('again').onclick = () => load(last); }
   paint();
   if (location.protocol === 'file:') toast('Opened as a file, YouTube and Twitch will refuse to play. Start it from a local server instead.');
