@@ -12,9 +12,15 @@ if (!opt.v) { opt.v = 2; opt.rail = null; }
 let tiles = [], focus = null, seq = 0;  // focus: the large tile, or null for the grid
 
 /* Links */
+// Streaming sites do not allow being shown inside another page, so they open in their own window
+const APART = /(^|\.)(crunchyroll|netflix|hidive|disneyplus|primevideo|max|hbomax|hulu|paramountplus|peacocktv|animationdigitalnetwork|bilibili\.tv|iq|viki|tubitv|crave|adn)\.?(com|tv|ca|fr)?$|^tv\.apple\.com$/;
+const siteName = h => { const n = h.replace(/^www\./, '').split('.').slice(-2)[0]; return n[0].toUpperCase() + n.slice(1); };
 function parse(raw) {
   let s = raw.trim(), u;
   if (!s) return null;
+  const mine = /^local:(\d{1,15}):([^\s]{1,600})$/.exec(s);
+  if (mine) { const n = tidy(decodeName(mine[2]), 200); return n ? { kind: 'local', ref: mine[1] + ':' + n, label: n.replace(/\.\w{2,4}$/, ''), url: s, file: n, size: +mine[1] } : null; }
+  const apart = s.startsWith('window:'); if (apart) s = s.slice(7);
   if (/^[A-Za-z0-9_]{3,25}$/.test(s)) s = 'https://www.twitch.tv/' + s;
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
   try { u = new URL(s); } catch { return { error: `“${raw}” is not a link.` }; }
@@ -22,6 +28,7 @@ function parse(raw) {
   const h = u.hostname.replace(/^(www|m|music)\./, ''), p = u.pathname.split('/').filter(Boolean), q = u.searchParams;
   const ok = (kind, ref, label, url, more) => ({ kind, ref, label, url, ...more });
 
+  if (apart || APART.test(h) || h === 'bilibili.com' && p[0] === 'bangumi') return u.protocol === 'https:' ? ok('site', u.href, siteName(u.hostname), (apart ? 'window:' : '') + u.href) : { error: 'Only https links can open in their own window.' };
   if (h === 'youtu.be' || h === 'youtube.com' || h === 'youtube-nocookie.com') {
     const id = h === 'youtu.be' ? p[0] : q.get('v') || (/^(live|shorts|embed|v)$/.test(p[0]) ? p[1] : null);
     const start = secs(q.get('t') || q.get('start')), list = q.get('list');
@@ -58,8 +65,8 @@ function parse(raw) {
     const id = p[p.length - 1];
     return ok('frame', `https://www.bilibili.com/blackboard/live/live-activity-player.html?cid=${id}&mute=1`, 'Bilibili ' + id, 'https://live.bilibili.com/' + id);
   }
-  if (h === 'bilibili.com' && /^BV\w+$/.test(p[1] || '')) return ok('frame', `https://player.bilibili.com/player.html?bvid=${p[1]}&autoplay=1&muted=1&danmaku=0`, 'Bilibili', 'https://www.bilibili.com/video/' + p[1]);
-  if (/\.(mp4|webm|ogv|mov|m4v|m3u8)$/i.test(u.pathname)) return ok('file', u.href, decodeName(p[p.length - 1]), u.href);
+  if (h === 'bilibili.com' && /^BV\w+$/.test(p[1] || '')) return ok('frame', `https://player.bilibili.com/player.html?bvid=${p[1]}&autoplay=1&muted=1&danmaku=0&high_quality=1&page=${+q.get('p') || 1}`, 'Bilibili', 'https://www.bilibili.com/video/' + p[1] + (+q.get('p') > 1 ? '?p=' + +q.get('p') : ''));
+  if (/\.(mp4|webm|ogv|mov|m4v|mkv|m3u8|mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i.test(u.pathname)) return ok('file', u.href, decodeName(p[p.length - 1]), u.href);
   return ok('other', u.href, h, u.href);
 }
 const decodeName = s => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -107,7 +114,7 @@ async function mount(t) {
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
-  t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
+  t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
   const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
   if (t.ask && !trusted.has(t.ask)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => { trust(t.ask); mount(t); };
@@ -255,13 +262,37 @@ async function mount(t) {
   } else if (t.kind === 'twclip') plain(frame('https://clips.twitch.tv/embed?' + new URLSearchParams({ clip: t.ref, parent: HOST, autoplay: true, muted: true })));
   else if (t.kind === 'kick') plain(frame(`https://player.kick.com/${t.ref}?autoplay=true&muted=${t.muted || !awake()}`));
   else if (t.kind === 'frame') plain(frame(t.ref));
-  else if (t.kind === 'other') { plain(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation')); say(t, 'If this stays blank, the site does not allow being shown elsewhere.', t.url); setTimeout(() => live() && say(t, ''), 9000); }
+  else if (t.kind === 'other' && !t.looked && SET.rooms) {
+    t.looked = true; say(t, `Looking for the video on ${new URL(t.url).host}…`);
+    const got = await findVideo(t.url); if (!live()) return;
+    if (got) { Object.assign(t, got); name(t); changed(); }
+    mount(t);
+  } else if (t.kind === 'other') {
+    plain(frame(t.ref, 'allow-scripts allow-same-origin allow-presentation')); say(t, 'If this stays blank, the site does not allow being shown elsewhere.');
+    if (/^https:/.test(t.url)) { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Use its own window'; b.onclick = () => { if (locked()) return; Object.assign(t, parse('window:' + t.url)); t.ask = null; name(t); mount(t); changed(); }; t.noteEl.append(b); }
+    setTimeout(() => live() && say(t, ''), 15000);
+  } else if (t.kind === 'site') { box(card(t)); wants(); }
   else {
+    const own = t.kind === 'local', file = own && files.get(t.ref);
+    if (own && !file) {
+      say(t, guest() ? `The host is playing “${t.file}” from their device. Choose your own copy and it stays in time with theirs.` : `“${t.file}” plays from your device. Choose it again to continue.`);
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Choose the file'; b.onclick = () => pickFiles(f => { if (f[0].size !== t.size) toast('This is not the exact same file. It is lined up by its position, so check that the picture matches.'); files.set(t.ref, f[0]); mount(t); });
+      t.noteEl.append(b); return;
+    }
     const v = document.createElement('video');
     Object.assign(v, { controls: true, muted: true, autoplay: true, playsInline: true });
     box(v);
-    let hls;
-    const bad = () => { if (live()) { t.playing = false; say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
+    let hls, src;
+    const bad = () => { if (live() && t.from) { Object.assign(t, parse('window:' + t.from), { from: null }); name(t); mount(t); changed(); } else if (live()) { t.playing = false; if (own) say(t, 'Your browser cannot play this file. MP4 with H.264 video, WebM and MP3 work everywhere.'); else say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
+    v.onloadedmetadata = () => {
+      if (!live()) return;
+      t.el.classList.toggle('tune', !v.videoWidth);
+      if (!Number.isFinite(v.duration)) return;
+      Object.assign(t.api, {
+        time: () => v.currentTime, moving: () => !v.paused && !v.seeking && v.readyState > 2, speed: () => v.playbackRate, rate: x => { if (v.playbackRate !== x) v.playbackRate = x; },
+        where: () => ({ start: 0, end: v.duration, pos: v.currentTime }), seek(x, stay) { v.currentTime = Math.max(0, Math.min(x, v.duration - .1)); if (!stay) v.play().catch(() => {}); }
+      });
+    };
     t.api = {
       mute: m => { v.muted = m; }, muted: () => v.muted, volume: x => { v.volume = x / 100; },
       paused: () => v.paused, pause: () => v.pause(), play: () => v.play().catch(() => {}),
@@ -270,10 +301,11 @@ async function mount(t) {
         const q = v.getVideoPlaybackQuality?.(), b = v.buffered;
         return [v.videoWidth + 'x' + v.videoHeight, q && q.droppedVideoFrames + ' dropped', b.length && Math.max(0, b.end(b.length - 1) - v.currentTime).toFixed(1) + ' s buffer'];
       },
-      stop() { hls?.destroy(); v.removeAttribute('src'); v.load(); }
+      stop() { hls?.destroy(); v.onerror = null; v.removeAttribute('src'); v.load(); if (src) URL.revokeObjectURL(src); t.el.classList.remove('tune'); }
     };
-    v.onplaying = started;
-    if (/\.m3u8$/i.test(new URL(t.ref).pathname) && !v.canPlayType('application/vnd.apple.mpegurl')) {
+    v.onplaying = started; for (const e of ['play', 'pause', 'seeked']) v.addEventListener(e, () => { if (live() && t.playing) { clock(t); poke(); } });
+    if (own) { v.onerror = bad; v.src = src = URL.createObjectURL(file); }
+    else if (/\.m3u8$/i.test(new URL(t.ref).pathname) && !v.canPlayType('application/vnd.apple.mpegurl')) {
       try { await lib('https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js', 'sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2'); } catch { return bad(); }
       if (!live()) return;
       hls = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 30, backBufferLength: 30, enableWorker: true });
@@ -282,6 +314,111 @@ async function mount(t) {
     } else { v.onerror = bad; v.src = t.ref; }
   }
 }
+
+// Asks our server what video a page offers. The best answer first: a site we know, a file, a player, and otherwise the page in its own window
+async function findVideo(url) {
+  let r; try { r = await (await fetch(SET.rooms.replace(/\/+$/, '') + '/find?url=' + encodeURIComponent(url), { signal: AbortSignal.timeout(9000) })).json(); } catch { return null; }
+  const label = tidy(r.title, 90), titled = x => label ? { ...x, label } : x;
+  for (const p of [...r.players || [], ...r.frames || []]) {  // frames count only when they come from a service we support
+    const i = parse(p); if (i && !i.error && KINDS.test(i.kind) && i.kind !== 'site') return i; }
+  for (const f of r.files || []) { const i = parse(f); if (i?.kind === 'file') return titled({ ...i, from: url }); }
+  if (r.shown === null) return null;
+  const p = !net && (r.players || []).map(parse).find(i => i?.kind === 'other' && /embed|player|video/i.test(i.url));
+  if (p) { trust(new URL(p.url).host); return titled(p); }
+  if (r.shown && !net) return null;  // the page may be shown here as it is
+  const w = parse('window:' + url); return w.error ? null : titled(w);
+}
+
+/* Files from this device. They are never uploaded: everyone plays their own copy */
+const files = new Map();
+function pickFiles(f) {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'video/*,audio/*,.mkv'; i.multiple = true;
+  i.onchange = () => { if (i.files.length) f([...i.files]); }; i.click();
+}
+function addFiles(list) {
+  if (locked()) return;
+  const ok = list.filter(f => /^(video|audio)\//.test(f.type) || /\.(mkv|flac|m4a|opus)$/i.test(f.name));
+  if (!ok.length) return toast('Only video and sound files can be added.');
+  for (const f of ok) { const n = tidy(f.name, 200) || 'File'; files.set(f.size + ':' + n, f); add(`local:${f.size}:${encodeURIComponent(n)}`); }
+}
+
+/* Players that the companion extension moves for us: Kick, Bilibili, Vimeo, Dailymotion, and sites in their own window */
+const DRIVEN = /^https:\/\/(player\.kick\.com|(player|www)\.bilibili\.com|(player\.)?vimeo\.com|geo\.dailymotion\.com)$/;
+function driven(t, s, send) {
+  if (!s || !Number.isFinite(s.t) || !Number.isFinite(s.r)) return;
+  const now = performance.now(), f = t.far, at = now - Math.max(0, Math.min(1000, Date.now() - s.at));
+  if (f && now < f.deaf && (s.p !== f.p || Math.abs(s.t - f.t) > 2)) return;  // sent before our last command arrived
+  t.far = { t: s.t, d: +s.d || 0, p: !!s.p, r: s.r, m: !!s.m, w: !!s.w, live: !!s.live, at, deaf: f?.deaf || 0, ad: !!s.ad, moves: !s.live && !s.still && !s.ad && s.d > 0 };
+  if (t.far.moves) t.main = { pos: s.t, d: s.d }; else if (!s.ad) t.main = null;
+  if (!t.api) {
+    const tell = (k, x, set) => { send({ k, x }); if (set) Object.assign(t.far, set, { deaf: performance.now() + 500, at: performance.now() }); };
+    const time = () => t.far.t + (t.far.p || t.far.w ? 0 : (performance.now() - t.far.at) / 1000 * t.far.r);
+    t.api = {
+      mute: m => tell('mute', m, { m }), muted: () => t.far.m, volume: x => tell('volume', x / 100),
+      paused: () => t.far.p, moving: () => !t.far.p && !t.far.w, time, speed: () => t.far.r,
+      pause: () => tell('pause', null, { p: true, t: time() }), play: () => tell('play', null, { p: false }), live: () => tell('live')
+    };
+    clearTimeout(t.timer); t.playing = true; sound(t); paint(); changed();
+  }
+  const a = t.api, has = !!a.where;
+  if (t.far.moves && !has) Object.assign(a, {
+    where: () => ({ start: 0, end: t.far.d, pos: Math.min(t.far.d, a.time()) }),
+    rate: r => { if (t.far.r !== r) tell2('rate', r, { t: a.time(), r }); },
+    seek(x, stay) { x = Math.max(0, Math.min(x, t.far.d - .1)); tell2('seek', x, { t: x }); if (!stay && t.far.p) a.play(); }
+  });
+  else if (!t.far.moves && has) { delete a.where; delete a.rate; delete a.seek; }
+  function tell2(k, x, set) { send({ k, x }); Object.assign(t.far, set, { deaf: performance.now() + 500, at: performance.now() }); }
+  if (!f || f.p !== t.far.p || Math.abs(t.far.t - f.t - (f.p ? 0 : (at - f.at) / 1000 * f.r)) > 1) { clock(t); poke(); }
+  if (document.hidden) beat();  // timers slow down in a covered window, messages do not
+}
+addEventListener('message', e => {
+  if (!e.data?.mvState || !DRIVEN.test(e.origin)) return;
+  const t = tiles.find(t => inner(t) === e.source); if (t && !t.api?.stats) driven(t, e.data.mvState, m => whisper(t, { mvDo: m }));
+});
+
+let bridge = false;
+const link = m => window.postMessage({ mvLink: m }, location.origin);
+const wants = () => { if (bridge) link({ k: 'want', list: tiles.filter(t => t.kind === 'site').map(t => ({ id: t.sid, host: new URL(t.ref).hostname })) }); };
+const plainPath = u => { try { const x = new URL(u); return x.hostname + x.pathname.replace(/\/$/, ''); } catch { return ''; } };
+function openSite(t) {
+  t.moved = false; card(t);
+  if (bridge) { wants(); link({ k: 'open', id: t.sid, url: t.ref }); }
+  else popup(t.ref, Math.min(1280, screen.availWidth - 80), Math.min(760, screen.availHeight - 80));
+}
+function card(t) {
+  const c = t.card ||= document.createElement('div'), on = t.far && Date.now() - (t.seen || 0) < 3000, p = document.createElement('p'), b = document.createElement('button'), h = document.createElement('b');
+  const key = [t.label, on, bridge, t.moved, guest(), t.inside, t.far?.ad].join(); if (t.cardKey === key) return c;
+  t.cardKey = key; c.className = 'site'; h.textContent = t.label; b.type = 'button'; b.className = 'main';
+  b.textContent = t.moved ? 'Follow the host' : on ? 'Show its window' : 'Open it'; b.onclick = () => openSite(t);
+  p.textContent = t.moved ? 'The host moved to another page, like the next episode.'
+    : on && t.far.ad ? (guest() ? 'An ad is playing. You catch up with the others afterwards.' : 'An ad is playing. The others wait until it is over.')
+    : on ? 'Playing in its own window. Pause and move it from here or there, everyone in the session follows the host.'
+    : t.inside ? `The video sits in a player from ${t.inside}. Click the Samecast button of your browser on that page once more to allow it.`
+    : bridge ? 'Opens in its own window, with your own account. The first time on each site, start the video there and click the Samecast button of your browser.'
+    : 'Opens in its own window, with your own account. To keep it in time with the others, get the companion extension in Settings.';
+  c.replaceChildren(h, p, b); return c;
+}
+addEventListener('message', e => {
+  const m = e.source === window && e.origin === location.origin && e.data?.mvSite; if (!m) return;
+  if (m.k === 'ready') { bridge = true; wants(); tiles.forEach(t => t.kind === 'site' && card(t)); return; }
+  const t = tiles.find(t => t.kind === 'site' && t.sid === m.id); if (!t) return;
+  if (m.k === 'gone') { t.far = t.api = null; t.playing = false; card(t); clock(t); paint(); poke(); return; }
+  if (m.k === 'inside') { t.inside = tidy(m.host, 60); card(t); return; }
+  if (m.k !== 'state') return;
+  t.seen = Date.now(); const first = !t.api;
+  driven(t, m.s, x => link({ k: 'do', id: t.sid, m: x }));
+  const there = plainPath(m.url);
+  if (there && guest()) { if (there === plainPath(t.ref)) t.moved = false; }
+  else if (there && there !== plainPath(t.ref) && new URL(m.url).hostname.split('.').slice(-2).join() === new URL(t.ref).hostname.split('.').slice(-2).join()) {
+    // Same site, other page: the next episode. The rest of the address stays out, it can hold private codes
+    t.ref = 'https://' + there; t.url = (t.url.startsWith('window:') ? 'window:' : '') + t.ref; changed();
+  }
+  t.inside = m.inside || '';
+  if (m.title && !guest() && tidy(m.title, 90) !== t.label) name(t, tidy(m.title, 90));
+  card(t); if (first) paint();
+});
+link({ k: 'hi' });  // the extension may have started first
+setInterval(() => { for (const t of tiles) if (t.kind === 'site') card(t); }, 1500);
 
 /* Staying close to live */
 // Every broadcast has its own normal delay. Learn the smallest one, then correct only when the player drifts past it
@@ -516,8 +653,8 @@ addEventListener('message', e => {
 function volume(t) { const o = t.el.querySelector('.strip output'); o.hidden = !t.api; put(o, 'textContent', t.vol + '%'); t.range.style.setProperty('--p', t.vol / t.range.max * 100); }
 function boostLook() {
   const s = $('boState');
-  if (booster) { s.textContent = 'Installed. Streams can be matched by sound, and volume sliders go up to 300%. Quiet and normal sounds only get louder; peaks that would distort are held back.'; return; }
-  s.textContent = 'Lets each stream go up to 300% volume, and lines up streams of the same event by sound. A page cannot do either alone, so it needs a small browser extension: ';
+  if (booster) { s.textContent = 'Installed. Kick, Bilibili and streaming sites stay in time with the session, streams can be matched by sound, and volume sliders go up to 300%. Quiet and normal sounds only get louder; peaks that would distort are held back.'; return; }
+  s.textContent = 'Keeps Kick, Bilibili and streaming sites in time with the session, lets each stream go up to 300% volume, and lines up streams of the same event by sound. A page cannot do this alone, so it needs a small browser extension: ';
   const a = document.createElement('a'); a.href = 'samecast-companion.zip'; a.download = ''; a.textContent = 'download it'; s.append(a, ', unzip it, then open chrome://extensions, turn on Developer mode, press “Load unpacked” and pick the folder. A tab-wide booster extension works here too, but raises every stream together.');
 }
 boostLook();
@@ -602,7 +739,8 @@ function make(info) {
   bar.onchange = () => { t.scrub = false; seek(t, +bar.value); };
   const strip = t.strip = el.querySelector('.strip');
   t.ui = { time: q('.time'), gone: q('.gone'), tog: q('.tog'), now: q('.now') };
-  strip.onclick = e => { if (!e.target.closest('button,input,a') && t !== focus) setFocus(t); };
+  // The path is fixed when the click starts. A button's icon may be replaced before the click gets here
+  strip.onclick = e => { if (t !== focus && !e.composedPath().some(x => x.matches?.('button,input,a'))) setFocus(t); };
   for (const x of [t.range, bar]) { x.onpointerdown = () => { strip.draggable = false; }; x.onpointerup = x.onpointercancel = () => { strip.draggable = true; }; }
   strip.ondragstart = e => { if (e.target !== strip || guest()) return e.preventDefault(); drag = t; e.dataTransfer.setData('text/x-tile', t.id); e.dataTransfer.effectAllowed = 'move'; setTimeout(() => stage.classList.add('busy')); };
   strip.ondragend = () => { drag = null; stage.classList.remove('busy'); };
@@ -736,6 +874,10 @@ function layout(animate, hold) {
   clearTimeout(settle);
   if (hold && base) settle = setTimeout(layout, 250);
   rescale();
+  if (!tiles.length) {  // centred in the window, as long as it stays clear of the chat
+    const s = stage.getBoundingClientRect(), c = $('chat').hidden ? null : $('chat').getBoundingClientRect(), beside = c && c.left >= s.right - 1 ? innerWidth - s.right : 0;
+    $('empty').style.paddingLeft = 20 + Math.max(0, Math.min(beside, s.width - 660 * scale)) / scale + 'px';
+  }
   const W = stage.clientWidth, H = stage.clientHeight;
   const { rects, grip } = arrange(tiles.length, focus ? tiles.indexOf(focus) : -1, W, H, opt.side, opt.rail);
   if (tiles.length && (!hold || !base || baseN !== tiles.length)) {
@@ -762,20 +904,20 @@ function layout(animate, hold) {
     t.r = r;
   });
   const g = $('grip'); g.hidden = grip == null;
-  if (grip != null) { g.style.left = Math.round(grip) - 4 + 'px'; g.style.top = '0'; g.style.bottom = '0'; }
+  if (grip != null) { g.style.left = Math.round(grip) - 4 + 'px'; g.style.top = '0'; g.style.bottom = '0'; g.classList.toggle('new', !store.get('sized', false)); }
 }
 function paint() {
   for (const t of tiles) {
     const lab = (b, s) => { const full = `${s}: ${t.label}`; put(b, 'title', s); if (b.getAttribute('aria-label') !== full) b.setAttribute('aria-label', full); };
-    icon(t.k.mute, t.muted ? 'off' : 'on', (t.muted ? 'Unmute' : 'Mute') + (t.kind === 'kick' ? ' (reloads)' : ''), t.label);
+    icon(t.k.mute, t.muted ? 'off' : 'on', (t.muted ? 'Unmute' : 'Mute') + (t.kind === 'kick' && !t.api ? ' (reloads)' : ''), t.label);
     icon(t.k.big, t === focus ? 'grid' : 'big', t === focus ? 'Back to grid' : 'Make large', t.label);
     lab(t.k.re, 'Reload'); lab(t.k.del, 'Remove'); lab(t.range, 'Volume');
-    t.k.mute.hidden = t.range.hidden = !t.api; volume(t); if (t.kind === 'kick') t.k.mute.hidden = false;
+    t.k.mute.hidden = t.range.hidden = !t.api; volume(t); if (t.kind === 'kick') t.k.mute.hidden = false; if (t.kind === 'site') t.k.re.hidden = true;
     t.k.big.hidden = tiles.length < 2;
     put(t.strip, 'title', tiles.length > 1 && t !== focus ? 'Click to make large, drag to swap' : '');
   }
   $('empty').hidden = tiles.length > 0;
-  { const m = tiles.some(t => !t.muted), b = $('bMute'); icon(b, m ? 'off' : 'on'); b.lastChild.textContent = m ? 'Mute all' : 'Unmute all'; }
+  { const m = tiles.some(t => !t.muted), b = $('bMute'); icon(b, m ? 'on' : 'off', (m ? 'Mute all' : 'Unmute all') + ' (M)'); }
   const few = tiles.length < 2;
   icon($('bView'), focus ? 'grid' : 'focus', focus ? 'All the same size (G)' : 'One large, the rest beside it (1 to 9)');
   $('bView').hidden = $('bLine').hidden = few; $('bSide').hidden = few || !focus;
@@ -783,7 +925,7 @@ function paint() {
   if (unread && !opt.chat) { const n = document.createElement('span'); n.className = 'badge'; n.textContent = unread; $('bChat').append(n); }
   $('bHost').querySelector('.t').textContent = net ? 'Session' : 'Watch together'; $('bHost').setAttribute('aria-pressed', !!net);
   document.body.classList.toggle('guest', guest()); document.body.classList.toggle('tw', tiles.some(t => t.kind.startsWith('tw'))); document.body.classList.toggle('home', !tiles.length);
-  $('url').placeholder = guest() ? 'Suggest a link to the host' : 'Add a link'; $('hUrl').placeholder = guest() ? 'Suggest a link to the host' : 'Paste a YouTube or Twitch link';
+  $('url').placeholder = guest() ? 'Suggest a link to the host' : 'Add a link'; $('hUrl').placeholder = guest() ? 'Suggest a link to the host' : 'Paste a video or live link';
   $('oSolo').checked = opt.solo; $('oEdge').checked = opt.edge; $('oSmall').value = opt.small; $('oQual').value = opt.quality; $('oStats').checked = opt.stats; $('deco').hidden = !opt.stats;
 }
 const rooms = new Map(); let tab = null, tabFor = null;
@@ -869,6 +1011,7 @@ $('cPop').onclick = () => popChat(tab);
 $('cIn').onclick = () => tab && popup(room(tab).site, 1000, 760);
 $('cRe').onclick = () => { rooms.get(tab)?.remove(); rooms.delete(tab); chat(); };
 function changed() {
+  if (bridge) wants();
   mix();
   sizes(); chat(); layout(true); paint(); tiles.forEach(quality);
   lineShow();
@@ -1117,7 +1260,7 @@ $('lGo').onclick = () => lineup ? lineStop() : lineStart();
 
 /* Sessions */
 const PEER = {};
-const SES = { label: 'Session' }, ROOM = 30, KINDS = /^(yt|ytlist|ytlive|tw|twvod|twclip|kick|frame)$/;
+const SES = { label: 'Session' }, ROOM = 30, KINDS = /^(yt|ytlist|ytlive|tw|twvod|twclip|kick|frame|local|site)$/;
 let net = null, unread = 0;  // { role, code, name, peer, people, log, ... }
 const guest = () => net?.role === 'guest';
 const locked = () => guest() && (toast('Only the host can do that.'), true);
@@ -1329,10 +1472,12 @@ function whereIs(t) {
   try {
     if (!t.playing || !a?.paused) return null;
     const p = a.paused();
+    if (t.far?.ad) return t.main ? { m: 'at', p: true, pos: t.main.pos, d: t.main.d, r: 1 } : { m: 'free', p: false };  // the others wait while the host has an ad
     if (!a.where) return { m: 'free', p };
     const w = a.where(), tw = t.kind === 'tw';
+    if (!w) return { m: 'free', p };
     if (t.isLive && !p && !(tw ? t.past || t.halt : t.rewound)) return { m: 'live', p, cast: t.cast, pos: tw ? null : w.pos, end: tw ? null : w.end, back: tw ? null : w.end - w.pos, lag: tw ? t.lag : null };
-    return { m: 'at', p, pos: tw && !t.cast ? null : w.pos, back: t.isLive && !tw ? w.end - w.pos : null, end: t.isLive && !tw ? w.end : null, past: !!t.past, cast: t.cast, r: t.isLive ? null : a.speed?.() };
+    return { m: 'at', p, pos: tw && !t.cast ? null : w.pos, back: t.isLive && !tw ? w.end - w.pos : null, end: t.isLive && !tw ? w.end : null, past: !!t.past, cast: t.cast, r: t.isLive ? null : a.speed?.(), d: t.isLive ? null : w.end };
   } catch { return null; }
 }
 const state = () => ({ k: 'state', at: Date.now(), tiles: tiles.map(t => ({ i: t.sid, u: t.url, s: whereIs(t) })) });
@@ -1426,7 +1571,8 @@ function mirror(list, got) {
     if (!x || typeof x.i !== 'string' || typeof x.u !== 'string') continue;
     let t = tiles.find(t => t.sid === x.i);
     if (!t) {
-      const info = parse(x.u.replace(/\s/g, ''));
+      let info = parse(x.u.replace(/\s/g, ''));
+      if (info?.kind === 'other') info = parse('window:' + info.url);  // a link to click, never loaded by itself
       if (!info || info.error || !(KINDS.test(info.kind) || info.kind === 'file')) continue;
       if (info.kind === 'file' && !trusted.has(new URL(info.url).host)) {  // any server can host a file, and would see the guest's IP address
         const h = new URL(info.url).host;
@@ -1435,10 +1581,11 @@ function mirror(list, got) {
       }
       t = make(info); t.sid = x.i; fresh.push(t);
     }
-    next.push(t);
+    else if (t.kind === 'site' && x.u !== t.said) { const info = parse(x.u.replace(/\s/g, '')); if (info?.kind === 'site') { if (plainPath(info.ref) !== plainPath(t.ref)) { t.ref = info.ref; t.url = info.url; t.moved = !!t.far; } card(t); } }
+    t.said = x.u; next.push(t);
     const s = x.s, num = v => typeof v === 'number' && isFinite(v) ? v : null;
     t.sync = s && typeof s === 'object' ? {
-      m: s.m, p: !!s.p, pos: num(s.pos), back: num(s.back), past: !!s.past, r: num(s.r), end: num(s.end), lag: num(s.lag), got,
+      m: s.m, p: !!s.p, pos: num(s.pos), back: num(s.back), past: !!s.past, r: num(s.r), d: num(s.d), end: num(s.end), lag: num(s.lag), got,
       cast: s.cast && /^\d+$/.test(s.cast.id) && num(s.cast.t0) ? { id: String(s.cast.id), t0: s.cast.t0 } : null
     } : null;
   }
@@ -1457,7 +1604,7 @@ function steer(t, to, base = 1) {
   const off = t.off = a.where().pos - to, far = Math.abs(off);
   if (!a.moving()) return;
   if (a.rate) {
-    if (far > 4) { if (free) { hold(2500); t.nudge = null; a.rate(base); a.seek(to + (t.bias || 0)); t.landed = false; } return; }
+    if (far > (/^(local|file)$/.test(t.kind) ? .7 : 4)) { if (free) { hold(2500); t.nudge = null; a.rate(base); a.seek(to + (t.bias || 0)); t.landed = false; } return; }
     if (t.nudge) {
       const done = far < .06 || (off < 0) !== (t.nudge.dir < 0);
       if (done || now - t.nudge.at > 25000) { if (!done) hold(30000); t.nudge = null; a.rate(base); }
@@ -1476,7 +1623,7 @@ function steer(t, to, base = 1) {
 }
 function follow(t) {
   const s = t.sync, a = t.api, now = Date.now();
-  if (!guest() || !s || !t.playing || !a?.paused) return;
+  if (!guest() || !s || !t.playing || !a?.paused || t.far?.ad) return;
   try {
     if (s.cast && t.kind === 'tw') t.cast = s.cast;
     const tw = t.kind.startsWith('tw'), still = a.paused(), free = now > (t.hold || 0), hold = ms => { t.hold = now + ms; };
@@ -1494,7 +1641,10 @@ function follow(t) {
       if (s.pos != null && t.cast && free) { hold(5000); t.fixes = 0; a.seek(s.pos + (s.p ? 0 : age)); }
       return;
     }
+    if (!a.where) { if (s.p !== still && free) { hold(700); s.p ? a.pause() : a.play(); } return; }
     const w = a.where(), run = s.p ? 0 : age * (s.r || 1);
+    // Another length means an ad, or not the same video. Then only pause together
+    if (!t.isLive && s.d > 0 && w.end > 0 && Math.abs(s.d - w.end) > Math.max(3, s.d * .01)) { t.off = null; if (s.p !== still && free) { hold(700); s.p ? a.pause() : a.play(); } return; }
     const shared = !t.isLive || s.end == null || Math.abs(s.end + age - w.end) < 30;
     const to = shared && s.pos != null ? s.pos + run : w.end - s.back - (s.p ? age : 0);
     const off = t.off = w.pos - to, far = Math.abs(off), base = !t.isLive && s.r || 1;
@@ -1504,11 +1654,13 @@ function follow(t) {
     steer(t, to, base);
   } catch {}
 }
-setInterval(() => {
+let beaten = 0;
+function beat() {
+  if (Date.now() - beaten < 150) return; beaten = Date.now();
   if (net?.role === 'host') publish();
-  else if (guest()) { tiles.forEach(follow); if ((net.up || net.conn?.open) && Date.now() - net.heard > 8000) net.redial(); }
-}, 200);
-setInterval(() => { if (guest() && net.up) { net.rtt *= 1.1; ping(net); } }, 5000);
+  else if (guest()) { tiles.forEach(follow); if ((net.up || net.conn?.open) && Date.now() - net.heard > 8000) net.redial(); if (net.up && Date.now() - (net.pinged || 0) > 5000) { net.pinged = Date.now(); net.rtt *= 1.1; ping(net); } }
+}
+setInterval(beat, 200);
 setInterval(() => { if (net) for (const t of tiles) if (t.playing && t.api?.time) try { fine(t); } catch {} }, 60);
 
 /* Messages */
@@ -1764,6 +1916,7 @@ $('hAdd').onsubmit = e => { e.preventDefault(); if (add($('hUrl').value)) { $('h
 const menu = open => { $('menu').hidden = !open; $('bMore').setAttribute('aria-expanded', open); };
 $('bMore').onclick = () => menu($('menu').hidden);
 $('menu').addEventListener('click', e => { if (e.target.closest('button')) menu(false); });
+$('hFile').onclick = $('bFile').onclick = () => { if (!locked()) pickFiles(addFiles); };
 $('bSet').onclick = () => { $('opts').open = true; };
 addEventListener('pointerdown', e => { if (!e.target.closest?.('#menu,#bMore')) menu(false); });
 addEventListener('blur', () => menu(false));
@@ -1774,7 +1927,7 @@ addEventListener('paste', e => {
   if (/https?:\/\//.test(s) && !(/^(url|hUrl)$/.test(e.target.id) && e.target.value) && !e.target.closest?.('dialog,#opts,#ses')) { e.preventDefault(); add(s); }
 });
 addEventListener('dragover', e => { if (!drag) e.preventDefault(); });
-addEventListener('drop', e => { if (drag) return; e.preventDefault(); const s = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text'); if (/^https?:/.test(s)) add(s); });
+addEventListener('drop', e => { if (drag) return; e.preventDefault(); if (e.dataTransfer.files.length) { addFiles([...e.dataTransfer.files]); return; } const s = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text'); if (/^https?:/.test(s)) add(s); });
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input,select')) return;
   const big = focus || tiles[0];
@@ -1788,7 +1941,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('pointerdown', e => { if (!$('opts').contains(e.target)) $('opts').open = false; });
 {
-  const g = $('grip'), set = v => { opt.rail = Math.min(.5, Math.max(.1, v)); layout(false, true); };
+  const g = $('grip'), set = v => { store.set('sized', true); opt.rail = Math.min(.5, Math.max(.1, v)); layout(false, true); };
   g.onpointerdown = e => { g.setPointerCapture(e.pointerId); stage.classList.add('busy'); };
   let raf;
   g.onpointermove = e => {

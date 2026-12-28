@@ -22,6 +22,7 @@
     <button id="bBack" type="button" data-i="back" title="Take every stream back 10 seconds (Shift+Left)"></button>
     <button id="bPause" type="button" data-i="pause" title="Pause all (Shift+Space)"></button>
     <button id="bLive" type="button" data-i="live" title="All to live (L)"></button>
+    <button id="bMute" type="button" data-i="on" title="Mute all (M)"></button>
     <button id="bClear" type="button" data-i="trash" title="Remove all streams"></button>
   </div>
   <div class="set end">
@@ -31,8 +32,8 @@
     <button id="bMore" type="button" data-i="more" title="More" aria-expanded="false" aria-controls="menu"></button>
     <div id="menu" hidden>
       <button id="bLine" type="button" data-i="line">Line up streams</button>
-      <button id="bMute" type="button" data-i="off">Mute all</button>
       <button id="bSide" type="button" data-i="side">Swap side</button>
+      <button id="bFile" type="button" data-i="plus">Add files from this device</button>
       <button id="bCopy" type="button" data-i="link">Copy link</button>
       <button id="bFull" type="button" data-i="full">Full screen</button>
       <button id="bSet" type="button" data-i="gear">Settings and background</button>
@@ -73,12 +74,12 @@
 
 <main>
   <div id="stage">
-    <button id="grip" type="button" role="separator" aria-orientation="vertical" aria-label="Size of the small streams. Use the left and right arrow keys. Double-click to reset." hidden></button>
+    <button id="grip" type="button" role="separator" aria-orientation="vertical" aria-label="Size of the small streams. Use the left and right arrow keys. Double-click to reset." title="Drag to resize. Double-click to reset." hidden></button>
     <section id="empty">
       <svg id="logo" viewBox="0 0 64 64" role="img" aria-label="Samecast"><rect class="a" x="4" y="10" width="38" height="44" rx="8"/><path class="p" d="M17.500 23v18L32 32z"/><rect class="b" x="46" y="10" width="14" height="20" rx="5"/><rect class="b" x="46" y="34" width="14" height="20" rx="5"/></svg>
       <h1>What are we watching?</h1>
-      <form id="hAdd"><input id="hUrl" type="text" aria-label="Video or live link" placeholder="Paste a YouTube or Twitch link" autocomplete="off" spellcheck="false"><button class="main">Watch</button></form>
-      <p id="hHint">Paste several links to watch them side by side.</p>
+      <form id="hAdd"><input id="hUrl" type="text" aria-label="Video or live link" placeholder="Paste a video or live link" autocomplete="off" spellcheck="false"><button class="main">Watch</button></form>
+      <p id="hHint">Paste several links to watch them side by side, or <button type="button" id="hFile">open files from this device</button></p>
       <div id="hLive"></div>
       <button id="again" type="button" hidden></button>
     </section>
