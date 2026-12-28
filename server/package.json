@@ -1,1 +1,1 @@
-{ "name": "samecast-rooms", "private": true, "type": "module", "scripts": { "deploy": "wrangler deploy", "dev": "wrangler dev" }, "devDependencies": { "wrangler": "^4" } }
+{ "name": "samecast-rooms", "private": true, "type": "module", "scripts": { "deploy": "wrangler deploy", "dev": "wrangler dev" }, "devDependencies": { "wrangler": "4.177.0" } }
