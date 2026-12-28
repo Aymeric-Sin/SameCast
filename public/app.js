@@ -71,6 +71,8 @@ function secs(t) {
 }
 
 /* Player libraries */
+const trusted = new Set(store.get('hosts', [])), asked = new Set();  // sites this person agreed to load content from
+const trust = h => { trusted.add(h); store.set('hosts', [...trusted].slice(-50)); };
 const libs = {};
 function lib(src, integrity) {
   return libs[src] ||= new Promise((res, rej) => {
@@ -88,6 +90,11 @@ const youtube = () => ytReady ||= new Promise((res, rej) => {
 });
 
 /* Players */
+// Twitch's script reports the page address, which can hold an invite code or private links. Hide it while a player is created
+function bare(f) {
+  const was = location.href; history.replaceState(null, '', location.pathname);
+  try { return f(); } finally { history.replaceState(null, '', was); }
+}
 function frame(src, sandbox) {
   const f = document.createElement('iframe');
   f.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture';
@@ -102,6 +109,10 @@ async function mount(t) {
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
   t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
   const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
+  if (t.ask && !trusted.has(t.ask)) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => { trust(t.ask); mount(t); };
+    say(t, `This link includes content from ${t.ask}. Only show it if you trust that site.`); t.noteEl.append(b); return;
+  }
   const box = el => { t.fit.append(el); return el; };
   // These players report nothing, so assume they started after 5 seconds
   const plain = el => { box(el); t.timer = setTimeout(() => { if (live()) { t.playing = true; paint(); } }, 5000); };
@@ -117,7 +128,7 @@ async function mount(t) {
     if (!live()) return;
     const LOCKED = 'YouTube will not play this here. It may have ended, or the owner only allows it on YouTube.';
     const why = { 2: 'This YouTube link is not valid.', 100: 'This video was removed or is private.', 101: LOCKED, 150: LOCKED, 153: 'YouTube needs this page to be opened from http://localhost or a website.' };
-    const y = new YT.Player(f, { events: {
+    const y = bare(() => new YT.Player(f, { events: {
       onReady() {
         if (!live()) return;
         t.api = {
@@ -156,14 +167,14 @@ async function mount(t) {
       onStateChange(e) { if (e.data === 1) { const d = y.getVideoData?.() || {}; name(t, d.title); t.isLive = t.kind === 'ytlive' || !!d.isLive; t.room = d.isLive === false ? null : d.video_id || (t.kind === 'yt' ? t.ref : null); started(); chat(); } },
       onAutoplayBlocked() { if (live()) { t.playing = false; say(t, 'Your browser blocked autoplay. Press play.'); paint(); } },
       onError(e) { if (live()) { t.playing = false; say(t, why[e.data] || 'YouTube could not play this video.', t.url, e.data === 101 || e.data === 150); paint(); } }
-    } });
+    } }));
   } else if (t.kind === 'tw' || t.kind === 'twvod') {
     const who = t.kind === 'tw' ? { channel: t.ref } : { video: 'v' + t.ref };
     try { await lib('https://player.twitch.tv/js/embed/v1.js'); }
     catch { if (live()) plain(frame('https://player.twitch.tv/?' + new URLSearchParams({ ...who, parent: HOST, muted: true, autoplay: true }))); return; }
     if (!live()) return;
     const d = box(document.createElement('div'));
-    const p = new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(t.start ? { time: t.start + 's' } : {}) });
+    const p = bare(() => new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(t.start ? { time: t.start + 's' } : {}) }));
     const T = Twitch.Player, on = (e, f) => p.addEventListener(e, () => live() && f());
     const go = () => { t.want = true; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
     on(T.READY, () => {
@@ -434,7 +445,7 @@ $('twGo').onclick = () => {
 $('twOut').onclick = () => { fetch('https://id.twitch.tv/oauth2/revoke', { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ client_id: clientId(), token: token() }) }).catch(() => {}); store.set('twToken', ''); twitchBox(); };
 function backFromTwitch() {
   const a = store.get('twAuth', null), h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
-  if (!a || !(h.has('access_token') || q.has('error'))) return null;
+  if (!a || !(h.has('access_token') || q.has('error'))) { if (h.has('access_token')) history.replaceState(null, '', location.pathname); return null; }
   store.set('twAuth', null);
   history.replaceState(null, '', location.pathname);
   if (h.get('access_token') && h.get('state') === a.state) { store.set('twToken', h.get('access_token')); store.set('twFollows', /user:read:follows/.test(h.get('scope') || '')); toast('Twitch connected.'); }
@@ -495,8 +506,9 @@ const inner = t => t.fit.querySelector('iframe')?.contentWindow;
 const whisper = (t, m) => { const f = t.fit.querySelector('iframe'); try { f?.contentWindow.postMessage(m, new URL(f.src).origin); } catch {} };
 let booster = false;
 function boost(t) { if (t.boost) whisper(t, { mvBoost: Math.max(1, t.vol / 100) }); }
+const PLAYERS = /^https:\/\/(www\.youtube(-nocookie)?\.com|(player|clips)\.twitch\.tv)$/;
 addEventListener('message', e => {
-  if (!e.data || e.data.mvBoost !== 'ready' || !/^https:\/\/(www\.youtube(-nocookie)?\.com|(player|clips)\.twitch\.tv)$/.test(e.origin)) return;
+  if (!e.data || e.data.mvBoost !== 'ready' || !PLAYERS.test(e.origin)) return;
   const t = tiles.find(t => inner(t) === e.source); if (!t) return;
   t.ears = !!e.data.mvEars; t.boost = booster = true; t.range.max = 300; t.range.value = t.vol; boost(t); volume(t); boostLook();
 });
@@ -639,6 +651,7 @@ function add(text, restoring) {
     if (info.error) { bad.push(info.error); continue; }
     if (tiles.length >= MAX) { bad.push(`${MAX} streams is the limit.`); break; }
     const t = make(info);
+    if (/^(other|file)$/.test(info.kind)) { const h = new URL(info.url).host; if (restoring) t.ask = h; else trust(h); }
     tiles.push(t); stage.append(t.el); n++;
   }
   if (n > pending) { layout(); tiles.slice(-(n - pending)).forEach(mount); if (!restoring) changed(); }
@@ -988,7 +1001,7 @@ function lineShow() {
 const HEAR = 90, REACH = 45;
 let hearing = null, heardNote = '';
 addEventListener('message', e => {
-  const m = e.data?.mvHeard; if (!m || !hearing || m.id !== hearing.id) return;
+  const m = e.data?.mvHeard; if (!m || !hearing || m.id !== hearing.id || !PLAYERS.test(e.origin)) return;
   const t = tiles.find(t => inner(t) === e.source), h = t && hearing.got.get(t); if (!h) return;
   if (m.error || !(m.data instanceof Float32Array) || m.bands !== 32 || h.parts.length > 200) h.error = String(m.error || 'no sound');
   else { h.parts.push(m.data); h.zero = m.zero; h.step = m.step; }
@@ -1113,7 +1126,7 @@ class Link {
     if (this.destroyed) return;
     let w, ok = false, over = false;
     try { w = this.w = new WebSocket(SET.rooms.replace(/^http/, 'ws').replace(/\/+$/, '') + '/r/' + this.code); } catch { return this.say('error', { type: 'network' }); }
-    w.onopen = () => this.put({ t: 'in', as: this.as, key: ME });
+    w.onopen = () => this.put({ t: 'in', as: this.as, key: KEY });
     w.onmessage = e => {
       if (this.w !== w || this.destroyed) return;
       let m; try { m = JSON.parse(e.data); } catch { return; }
@@ -1141,6 +1154,8 @@ class End {
   say(k, x) { this.f[k]?.(x); }
   send(d) { this.link.put(this.peer === 'host' ? { t: 'm', d } : { t: 'm', to: this.peer, d }); }
   admit() { this.link.put({ t: 'in', to: this.peer }); }
+  heir() { this.link.put({ t: 'next', to: this.peer }); }
+  ban() { this.link.put({ t: 'ban', to: this.peer }); }
   close() { if (this.peer === 'host') this.link.destroy(); else this.link.put({ t: 'shut', to: this.peer }); }
 }
 const AGAIN = SET.rooms ? 500 : 1500;
@@ -1148,13 +1163,15 @@ const newCode = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => '
 
 const ME = (() => { try { return sessionStorage['mv.me'] ||= newCode(); } catch { return newCode(); } })();
 const print = async s => { try { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('samecast ' + s)))].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join(''); } catch { return s; } };
+// KEY proves to the session server who this is. No other person ever gets it
+const KEY = (() => { try { return sessionStorage['mv.key'] ||= newCode() + newCode(); } catch { return newCode() + newCode(); } })();
 // ME is a secret only the host sees. MY is its hash, shown to everyone, so nobody can impersonate someone else
 let MY = ''; const known = print(ME).then(v => { MY = v; });
 const byStay = list => list.filter(p => !p.h && p.id).sort((a, b) => a.j - b.j);
-const keepHost = n => keep({ code: n.code, name: n.name, log: n.log, since: n.since });
+const keepHost = n => keep({ code: n.code, name: n.name, log: n.log, since: n.since, out: [...n.out] });
 function begin(role, code, name, log = []) {
   if (net) close();
-  net = { role, code, name, log, people: [], since: {}, conns: new Map(), sent: '', beat: 0, tries: 0, up: false };
+  net = { role, code, name, log, people: [], since: {}, conns: new Map(), out: new Set(), sent: '', beat: 0, tries: 0, up: false };
   opt.chat = true; bring(SES);
   $('sLog').replaceChildren(); log.forEach(line);
   changed(); status(role === 'host' ? 'Opening the session…' : 'Joining…');
@@ -1170,10 +1187,11 @@ function status(text) { $('ses').classList.remove('up'); $('sState').textContent
 
 /* Host side */
 // how: new session, crown = handed over, resume = host reloaded, take = previous host vanished
-async function host(code, name, log, how = 'new', since = {}, said, crew) {
+async function host(code, name, log, how = 'new', since = {}, said, crew, out) {
   if (!MY) await known;
   const n = begin('host', code, name, log), limit = { new: 20, crown: 20, resume: 6, take: 5 }[how];
   n.since = { ...since, [MY]: since[MY] || Date.now() };
+  n.out = new Set(out);
   if (how !== 'take') keepHost(n);
   try { await peerLib(); } catch { if (net === n) { status('The connection service could not load. An ad blocker or your network may be stopping it.'); } return; }
   const start = () => {
@@ -1209,6 +1227,7 @@ function greet(n, c) {
       if (n.conns.size >= ROOM) { c.send({ k: 'bye', why: 'This session is full.' }); return; }
       const id = /^[a-z0-9]{12}$/.test(m.id) && m.id !== ME ? await print(m.id) : c.peer;
       if (net !== n || c.open === false) return;
+      if (n.out.has(id)) { c.send({ k: 'bye', why: 'The host removed you from the session.' }); return; }
       for (const [k, g] of n.conns) if (g.id === id) { n.conns.delete(k); g.c.close(); }
       if (!m.again || !n.since[id]) n.since[id] = Date.now();
       n.conns.set(c.peer, { c, id, name: tidy(m.name, 24) || 'Guest' }); c.admit?.(); keepHost(n);
@@ -1242,7 +1261,7 @@ function people() {
     if (n.role === 'host' && p.peer) {
       const b = (text, f) => { const x = document.createElement('button'); x.type = 'button'; x.textContent = text; x.setAttribute('aria-label', `${text}: ${p.n}`); x.onclick = f; li.append(x); };
       b('Make host', () => pass(p.peer));
-      b('Remove', () => { const g = n.conns.get(p.peer); if (!g) return; g.c.send({ k: 'bye', why: 'The host removed you from the session.' }); setTimeout(() => g.c.close(), 300); });
+      b('Remove', () => { const g = n.conns.get(p.peer); if (!g) return; g.c.send({ k: 'bye', why: 'The host removed you from the session.' }); n.out.add(g.id); keepHost(n); setTimeout(() => g.c.ban ? g.c.ban() : g.c.close(), 300); });
     }
     return li;
   }));
@@ -1279,7 +1298,7 @@ function pass(id, leave) {
   n.passing = true;
   tell({ sys: 1, x: `${leave ? n.name + ' left. ' : ''}${g.name} is now the host.` });
   if (leave) delete n.since[MY];
-  publish(true); g.c.send({ k: 'crown', log: n.log.slice(-100), since: n.since });
+  publish(true); g.c.heir?.(); g.c.send({ k: 'crown', log: n.log.slice(-100), since: n.since });
   status(`Handing over to ${g.name}…`);
   setTimeout(() => { if (net !== n) return; keep(null); if (leave) { close(); changed(); return; } const { code, name, log } = n; join(code, name, log, true, n.since); }, 700);
 }
@@ -1325,6 +1344,7 @@ async function join(code, name, log, again, since, crew) {
 const ping = n => { try { if (net === n && n.conn?.open) n.conn.send({ k: 'ping', t: performance.now() }); } catch {} };
 function hear(n, m) {
   if (m.k === 'pong') {
+    if (!Number.isFinite(m.t) || !Number.isFinite(m.h)) return;
     const rtt = performance.now() - m.t;
     if (rtt <= n.rtt * 1.05 + 1) { n.rtt = Math.min(n.rtt, rtt); n.skew = m.h + rtt / 2 - Date.now(); }
     return;
@@ -1337,7 +1357,6 @@ function hear(n, m) {
   else if (m.k === 'crown') { const { code, name } = n; host(code, name, m.log ? notes(m.log) : n.log, 'crown', Object.fromEntries(Object.entries(m.since && typeof m.since === 'object' ? m.since : {}).filter(([k, v]) => k.length < 41 && typeof v === 'number').slice(0, 200))); toast('You are the host now.'); }
   else if (m.k === 'bye') { close(); changed(); toast(tidy(m.why, 100)); }
 }
-const trusted = new Set(), asked = new Set();
 function mirror(list, got) {
   const next = [], fresh = [];
   for (const x of list.slice(0, MAX)) {
@@ -1348,7 +1367,7 @@ function mirror(list, got) {
       if (!info || info.error || !(KINDS.test(info.kind) || info.kind === 'file')) continue;
       if (info.kind === 'file' && !trusted.has(new URL(info.url).host)) {  // any server can host a file, and would see the guest's IP address
         const h = new URL(info.url).host;
-        if (!asked.has(h)) { asked.add(h); toast(`The host added a video file from ${h}. Playing it shows that site your IP address.`, 'Play it', () => trusted.add(h)); }
+        if (!asked.has(h)) { asked.add(h); toast(`The host added a video file from ${h}. Playing it shows that site your IP address.`, 'Play it', () => trust(h)); }
         continue;
       }
       t = make(info); t.sid = x.i; fresh.push(t);
@@ -1509,7 +1528,7 @@ $('sEnd').onclick = () => {
 };
 function resumeHost() {
   let v = null; try { v = JSON.parse(sessionStorage.getItem('mv.host')); } catch {}
-  if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since);
+  if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since, null, null, v.out);
 }
 addEventListener('pagehide', () => { const p = net?.peer; net = null; try { p?.destroy(); } catch {} });  // net first, or closing connections announces guests as leaving
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
