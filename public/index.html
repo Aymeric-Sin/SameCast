@@ -58,7 +58,7 @@
       </section>
       <section><h2>Sound</h2>
         <label class="c"><input type="checkbox" id="oSolo"><span>Mute the others when one is large<small>Every stream has sound otherwise. You can still unmute any of them.</small></span></label>
-        <div><b>Companion extension</b><small id="boState"></small></div>
+        <div><b>Companion extension (optional)</b><small id="boState"></small></div>
       </section>
       <section id="twBox"><h2>Twitch</h2><small id="twState" style="margin:0"></small>
         <div id="twSetup"><ol><li>Open the <a href="https://dev.twitch.tv/console/apps/create" target="_blank" rel="noopener">Twitch developer console</a> and register a free app with any name.</li>
@@ -101,6 +101,12 @@
   <ul id="wList"></ul><p id="wNote" role="status" style="margin:12px 0"></p>
   <details id="wSet"><summary>YouTube setup</summary><small>YouTube needs a free key to answer “is this channel live?”. In the <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">Google Cloud console</a>, enable YouTube Data API v3, create an API key under Credentials, and limit it to this website's address and to that API.</small>
   <input type="text" id="wKey" aria-label="YouTube API key" placeholder="API key" autocomplete="off" spellcheck="false"></details></dialog>
+<dialog id="sourceDialog" aria-labelledby="sourceTitle">
+  <h2 id="sourceTitle">Available servers</h2>
+  <p>Choose another source for this video.</p>
+  <div id="sourceList" role="group" aria-label="Detected servers"></div>
+  <button type="button" id="sourceClose">Close</button>
+</dialog>
 <dialog id="door"><form id="dForm"><h2 id="dTitle"></h2><p id="dText"></p>
   <label for="dName">Your name</label><input type="text" id="dName" maxlength="24" autocomplete="nickname" required>
   <div class="row"><button id="dGo" class="main"></button><button type="button" id="dNo">Cancel</button></div></form></dialog>
