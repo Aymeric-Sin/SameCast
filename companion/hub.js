@@ -2,6 +2,9 @@
 const SITES = ['https://samecast.pages.dev', 'http://localhost:8000'];
 const inside = new Map();  // video tab: origins of large frames whose video we cannot see yet
 const frames = new Map();  // video tab: the frame that holds its main video
+const FRESH_MS = 6000, watches = new Map(), badges = new Map();
+// A successful script injection is not proof of video playback. Only current
+// state reports can make a tab "on"; silence returns it to the waiting badge.
 const get = async () => ({ links: {}, wants: {}, pending: {}, offers: {}, ...await chrome.storage.session.get(['links', 'wants', 'offers', 'recent', 'pending']) });
 let queue = Promise.resolve();
 const change = f => queue = queue.then(async () => { const s = await get(); const r = await f(s); await chrome.storage.session.set(s); return r; }).catch(() => {});
@@ -25,32 +28,79 @@ async function inject(tab) {
   try { await chrome.scripting.executeScript({ target: { tabId: tab, allFrames: true }, files: ['video.js', 'site.js'] }); return true; } catch { return false; }
 }
 const linkFor = (s, page, id) => Object.keys(s.links).find(k => s.links[k].page === page && s.links[k].id === id);
+const freshFrame = tab => {
+  const f = frames.get(tab);
+  return f && Date.now() - f.at < FRESH_MS ? f : null;
+};
+const missingFrames = tab => [...new Set([...inside.get(tab)?.values() || []].flat())];
+function showStatus(tab) {
+  const f = freshFrame(tab);
+  if (f && !f.ad) return flag(tab, 'on', 'Video detected; Samecast playback controls are available');
+  if (missingFrames(tab).length) return flag(tab, '!', 'A possible video frame needs permission. Stay on this page and click again.');
+  if (f?.ad) return flag(tab, 'ad', 'Ad detected; waiting for the main video');
+  flag(tab, '...', 'Connected to the page; waiting for video. Click again if it is already playing.');
+}
+function stopWatch(tab) {
+  if (watches.has(tab)) clearTimeout(watches.get(tab));
+  watches.delete(tab);
+}
+function watch(tab) {
+  if (watches.has(tab) || !frames.has(tab)) return;
+  const delay = Math.max(1, FRESH_MS - (Date.now() - frames.get(tab).at));
+  watches.set(tab, setTimeout(() => {
+    watches.delete(tab);
+    if (freshFrame(tab)) return watch(tab);
+    showStatus(tab); // keep the last frame for routing, but it is no longer fresh
+  }, delay));
+}
+function lostFrame(tab, from) {
+  const f = frames.get(tab);
+  if (!f || f.id !== from.frameId || (f.doc && from.documentId && f.doc !== from.documentId)) return;
+  frames.delete(tab); stopWatch(tab); showStatus(tab);
+}
+function resetVideo(tab) {
+  frames.delete(tab); inside.delete(tab); stopWatch(tab);
+}
+function disconnected(tab) {
+  resetVideo(tab); flag(tab, '', 'Click to connect a video to Samecast'); badges.delete(tab);
+}
+
 
 chrome.runtime.onMessage.addListener((m, from) => {
   const tab = from.tab?.id; if (tab == null || !m) return;
   if (m.k === 'state') return void relay(tab, from, m.s);
+  if (m.k === 'lost') return lostFrame(tab, from);
   if (m.k === 'look') return void get().then(async s => {
-    const l = s.links[tab], p = s.pending[tab], f = frames.get(tab); if (!l && !currentProbe(p, from.tab.url)) { if (p) expireProbe(tab); return; } if (f?.main && Date.now() - f.at < 3000) return;  // its video is already known, other frames do not matter
+    const l = s.links[tab], p = s.pending[tab]; if (!l && !currentProbe(p, from.tab.url)) { if (p) expireProbe(tab); return; } if (freshFrame(tab)?.main) return;  // its video is already known, other frames do not matter
     await inject(tab);
     const list = (Array.isArray(m.frames) ? m.frames : []).filter(o => /^https:\/\/[\w.-]+$/.test(o) && domain(hostOf(o)) !== (l || p).dom), miss = [];
     for (const o of list) if (!await chrome.permissions.contains({ origins: [o + '/*'] })) miss.push(o);
+    const latest = await get();
+    if (!latest.links[tab] && !currentProbe(latest.pending[tab], from.tab.url)) return;
     const mine = inside.get(tab) || new Map(); inside.set(tab, mine); mine.set(from.frameId, miss);
-    if (miss.length) { if (l) toPage(l.page, { k: 'inside', id: l.id, host: hostOf(miss[0]) }); flag(tab, '!', 'Stay on this page and click once more to allow the possible video frame'); }
+    // State may arrive during async injection/permission checks. Never replace
+    // a freshly detected main video's status with another frame's warning.
+    if (freshFrame(tab) && !freshFrame(tab).ad) { inside.delete(tab); return showStatus(tab); }
+    const missing = missingFrames(tab), linked = latest.links[tab];
+    if (linked && missing.length) toPage(linked.page, { k: 'inside', id: linked.id, host: hostOf(missing[0]) });
+    showStatus(tab);
   });
   if (!fromSamecast(from)) return;
-  if (m.k === 'want') change(s => { s.wants[tab] = m.list; s.recent = tab; for (const [k, l] of Object.entries(s.links)) if (l.page === tab && !m.list.some(w => w.id === l.id)) { delete s.links[k]; chrome.tabs.sendMessage(+k, { k: 'stop' }).catch(() => {}); } });
+  if (m.k === 'want') change(s => { s.wants[tab] = m.list; s.recent = tab; for (const [k, l] of Object.entries(s.links)) if (l.page === tab && !m.list.some(w => w.id === l.id)) { delete s.links[k]; disconnected(+k); chrome.tabs.sendMessage(+k, { k: 'stop' }).catch(() => {}); } });
   else if (m.k === 'took') change(async s => { const o = s.offers?.[m.tab]; if (!o || o.page !== tab) return; delete s.offers[m.tab]; delete s.pending[m.tab]; const current = await chrome.tabs.get(m.tab).catch(() => null); if (!current || !sameVideo(o.url, current.url)) return; return join(s, m.tab, tab, m.id, o.dom); });
-  else if (m.k === 'discard') change(s => { const o = s.offers[m.tab]; if (o?.page === tab) { delete s.offers[m.tab]; chrome.tabs.sendMessage(m.tab, { k: 'stop' }).catch(() => {}); flag(m.tab, '', 'Click to connect a video to Samecast'); } });
-  else if (m.k === 'do') get().then(s => { const v = linkFor(s, tab, m.id); if (v) chrome.tabs.sendMessage(+v, { k: 'do', m: m.m }, frames.has(+v) ? { frameId: frames.get(+v).id } : {}).catch(() => {}); });
+  else if (m.k === 'discard') change(s => { const o = s.offers[m.tab]; if (o?.page === tab) { delete s.offers[m.tab]; chrome.tabs.sendMessage(m.tab, { k: 'stop' }).catch(() => {}); disconnected(m.tab); } });
+  else if (m.k === 'do') get().then(s => { const v = linkFor(s, tab, m.id); if (v && frames.has(+v)) chrome.tabs.sendMessage(+v, { k: 'do', m: m.m }, { frameId: frames.get(+v).id }).catch(() => {}); });
   else if (m.k === 'open' && /^https:\/\//.test(m.url)) change(async s => {
     const old = linkFor(s, tab, m.id);
-    if (old) { try { const there = sameVideo(m.url, (await chrome.tabs.get(+old)).url), t = await chrome.tabs.update(+old, there ? { active: true } : { url: m.url, active: true }); chrome.windows.update(t.windowId, { focused: true }); return; } catch { delete s.links[old]; } }
+    if (old) { try { const there = sameVideo(m.url, (await chrome.tabs.get(+old)).url), t = await chrome.tabs.update(+old, there ? { active: true } : { url: m.url, active: true }); chrome.windows.update(t.windowId, { focused: true }); return; } catch { delete s.links[old]; disconnected(+old); } }
     const w = await chrome.windows.create({ url: m.url, focused: true });
     s.links[w.tabs[0].id] = { page: tab, id: m.id, dom: domain(hostOf(m.url)) };
+    showStatus(w.tabs[0].id);
   });
 });
 
 async function relay(tab, from, s) {
+  if (!s || typeof s !== 'object') return;
   const data = await get(), l = data.links[tab];
   if (!l) {
     const p = data.pending[tab];
@@ -69,21 +119,32 @@ async function relay(tab, from, s) {
   }
   const now = Date.now(), f = frames.get(tab);
   if (f && f.id !== from.frameId && now - f.at < 1500 && (s.ad && f.main || s.size < f.size * 1.2)) return;
-  if (inside.get(tab)?.size && !s.ad) { inside.delete(tab); flag(tab, 'on', 'Connected to Samecast'); }
-  frames.set(tab, { id: from.frameId, at: now, size: s.size, main: !s.ad && (s.live || s.d >= 65) });
+  if (!s.ad) inside.delete(tab);
+  frames.set(tab, { id: from.frameId, doc: from.documentId, at: now, size: s.size, ad: !!s.ad, main: !s.ad && (s.live || s.d >= 65) });
+  showStatus(tab); watch(tab);
   toPage(l.page, { k: 'state', id: l.id, s, url: from.tab.url || '', title: from.tab.title || '' });
 }
 
 const usable = tab => /^https:/.test(tab.url || '') && !SITES.includes(new URL(tab.url).origin);
-const flag = (tab, text, tip) => { chrome.action.setBadgeText({ tabId: tab, text }).catch(() => {}); chrome.action.setTitle({ tabId: tab, title: tip }).catch(() => {}); };
+const flag = (tab, text, tip) => {
+  const key = text + '|' + tip;
+  if (badges.get(tab) === key) return; // do not update the badge on every video heartbeat
+  badges.set(tab, key);
+  chrome.action.setBadgeText({ tabId: tab, text }).catch(() => {});
+  chrome.action.setTitle({ tabId: tab, title: tip }).catch(() => {});
+  const color = { on: '#237a48', '...': '#936207', '!': '#bc3737', ad: '#6d56a3', '?': '#626977' }[text];
+  if (color) chrome.action.setBadgeBackgroundColor({ tabId: tab, color }).catch(() => {});
+};
 async function join(s, tab, page, id, dom) {
   const old = linkFor(s, page, id);
-  if (old && +old !== tab) { delete s.links[old]; chrome.tabs.sendMessage(+old, { k: 'stop' }).catch(() => {}); }
+  if (old && +old !== tab) { delete s.links[old]; disconnected(+old); chrome.tabs.sendMessage(+old, { k: 'stop' }).catch(() => {}); }
   delete s.pending[tab]; delete s.offers[tab];
   s.links[tab] = { page, id, dom, on: true };
   await chrome.storage.session.set(s);
+  showStatus(tab);
   const ok = await inject(tab);
-  flag(tab, ok ? 'on' : '!', ok ? 'Connected to Samecast' : 'This page could not be connected');
+  if (ok || freshFrame(tab)) showStatus(tab);
+  else flag(tab, '!', 'Could not inspect this page; allow access and click again.');
   toPage(page, { k: ok ? 'joined' : 'refused', id });
 }
 const connect = tab => change(async s => {
@@ -105,7 +166,7 @@ const connect = tab => change(async s => {
 chrome.action.onClicked.addListener(tab => {
   if (!usable(tab)) return flag(tab.id, '', 'Click this on the page with your video, not here');
   // Asked first, since browsers only allow the question right after a click. Without it, only this page can be used, not its frames or the next one
-  const more = [...inside.get(tab.id)?.values() || []].flat().map(o => o + '/*');
+  const more = missingFrames(tab.id).map(o => o + '/*');
   const asked = chrome.permissions.request({ origins: [`https://*.${domain(hostOf(tab.url))}/*`, ...more] }).catch(() => false);
   chrome.storage.session.set({ asking: { id: tab.id, url: tab.url, title: tab.title, at: Date.now() } });
   asked.then(() => chrome.storage.session.remove('asking').then(() => connect(tab)));
@@ -125,13 +186,18 @@ chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: 'all', title: 'Allow on every site, so it never asks again', contexts: ['action'] }));
   for (const site of SITES) for (const t of await chrome.tabs.query({ url: new URL(site).protocol + '//' + new URL(site).hostname + '/*' }).catch(() => [])) chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['bridge.js'] }).catch(() => {});
 });
-chrome.tabs.onUpdated.addListener((tab, x, info) => { if (x.status === 'loading') { inside.delete(tab); frames.delete(tab); if (x.url) change(s => { if (s.pending[tab] && !sameVideo(s.pending[tab].url, x.url)) delete s.pending[tab]; if (s.offers[tab] && !sameVideo(s.offers[tab].url, x.url)) delete s.offers[tab]; }); } if (x.status === 'complete') change(async s => {
+chrome.tabs.onUpdated.addListener((tab, x, info) => { if (x.status === 'loading') { resetVideo(tab); change(s => { if (s.links[tab]) showStatus(tab); if (x.url && s.pending[tab] && !sameVideo(s.pending[tab].url, x.url)) delete s.pending[tab]; if (x.url && s.offers[tab] && !sameVideo(s.offers[tab].url, x.url)) delete s.offers[tab]; }); } if (x.status === 'complete') change(async s => {
   const l = s.links[tab]; if (!l) return;
-  if (!info.url || domain(hostOf(info.url)) === l.dom) { const ok = await inject(tab); if (ok) l.on = true; if (ok || !l.on) return; }
-  delete s.links[tab]; toPage(l.page, { k: 'gone', id: l.id });  // went to another site
+  if (!info.url || domain(hostOf(info.url)) === l.dom) {
+    const ok = await inject(tab);
+    if (ok) { l.on = true; showStatus(tab); }
+    else if (!freshFrame(tab)) flag(tab, '!', 'Could not inspect this page; allow access and click again.');
+    return;
+  }
+  delete s.links[tab]; disconnected(tab); toPage(l.page, { k: 'gone', id: l.id });  // went to another site
 }); });
-chrome.tabs.onRemoved.addListener(tab => { frames.delete(tab); inside.delete(tab); change(s => {
+chrome.tabs.onRemoved.addListener(tab => { resetVideo(tab); badges.delete(tab); change(s => {
   const l = s.links[tab]; delete s.links[tab]; delete s.wants[tab]; delete s.pending[tab]; delete s.offers[tab];
   if (l) toPage(l.page, { k: 'gone', id: l.id });
-  for (const map of [s.links, s.pending, s.offers]) for (const [k, x] of Object.entries(map)) if (x.page === tab) delete map[k];
+  for (const map of [s.links, s.pending, s.offers]) for (const [k, x] of Object.entries(map)) if (x.page === tab) { delete map[k]; disconnected(+k); chrome.tabs.sendMessage(+k,{ k: 'stop' }).catch(()=>{}); }
 }); });

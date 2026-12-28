@@ -1,10 +1,12 @@
 // Runs in a page that was opened from Samecast, for example a streaming site. Keeps its video in time with the session
 if (!globalThis.samecastSite) {
   globalThis.samecastSite = true;
-  let last = Date.now(), timer, active = true;
-  const stop = () => { active = false; clearInterval(timer); chrome.runtime.onMessage.removeListener(receive); globalThis.samecastSite = false; };
+  let last = Date.now(), timer, active = true, hadVideo = false;
+  const stop = () => { active = false; clearInterval(timer); chrome.runtime.onMessage.removeListener(receive); window.removeEventListener('pagehide', lost); globalThis.samecastSite = false; };
   const say = m => { if (!active) return; try { chrome.runtime.sendMessage(m).catch(() => {}); } catch { stop(); } };  // the extension was updated or removed
-  const v = samecastVideo(s => say({ k: 'state', s }));
+  const v = samecastVideo(s => { hadVideo = true; say({ k: 'state', s }); });
+  const lost = () => { if (hadVideo) { hadVideo = false; say({ k: 'lost' }); } };
+  window.addEventListener('pagehide', lost);
   const receive = m => { if (m.k === 'do') v.act(m.m); else if (m.k === 'stop') stop(); };
   chrome.runtime.onMessage.addListener(receive);
   // Inspect only visible, plausibly video-sized frames. Decorative and ad
@@ -25,8 +27,9 @@ if (!globalThis.samecastSite) {
     return [...new Set(out.sort((a, b) => b.score - a.score).map(f => f.origin))].slice(0, 5);
   }
   timer = setInterval(() => {
-    if (v.send()) last = Date.now();
-    else if ((window === window.top || document.querySelector('iframe[src]')) && Date.now() - last > 3000) {
+    if (v.send()) { last = Date.now(); return; }
+    lost();
+    if ((window === window.top || document.querySelector('iframe[src]')) && Date.now() - last > 3000) {
       last = Date.now(); say({ k: 'look', frames: candidateFrames() });
     }
   }, 250);
