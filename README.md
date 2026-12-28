@@ -62,6 +62,6 @@ docs/        screenshots
 
 - Twitch channels that do not publish recordings cannot be rewound.
 - YouTube does not let websites choose the exact quality.
-- Without a session server, sessions connect people directly, which shows them each other's IP address.
+- If `rooms` is left empty, sessions connect browsers directly, so participants could see each other's IP address. The live site uses a session server, so this does not apply there.
 
 Font: [Onest](https://fonts.google.com/specimen/Onest), SIL Open Font License.
