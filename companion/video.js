@@ -30,7 +30,13 @@ globalThis.samecastVideo ||= (tell, own) => {
   function send() {
     const [v, size] = best(); if (!v) return false;
     const live = !Number.isFinite(v.duration);
-    tell({ t: v.currentTime, d: live ? 0 : v.duration, p: v.paused, r: v.playbackRate, m: v.muted, w: v.readyState < 3 || v.seeking, live, still, size, ad: isAd(v), at: Date.now() });
+    const ad = isAd(v);
+    // Newly clicked pages do not become tiles from a thumbnail, looping preview,
+    // or player that has not started. Existing tiles can still sync paused video.
+    const eligible = !ad && !v.loop && !named(v, PREVIEW) &&
+      (v.duration === Infinity || Number.isFinite(v.duration) && v.duration > 0) &&
+      (v.currentTime > 0 || !v.paused && v.readyState >= 3);
+    tell({ t: v.currentTime, d: live ? 0 : v.duration, p: v.paused, r: v.playbackRate, m: v.muted, w: v.readyState < 3 || v.seeking, live, still, size, ad, eligible, at: Date.now() });
     return true;
   }
   const act = m => {
