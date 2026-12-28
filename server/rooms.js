@@ -2,7 +2,7 @@
 // Everything is kept in memory and gone once the room is empty
 import { DurableObject } from 'cloudflare:workers';
 
-const GUESTS = 30, SAME_IP = 12, HOST_SILENT = 8000;
+const SOCKETS = 60, SAME_IP = 12, HOST_SILENT = 8000;
 const LIMIT = { host: { size: 150000, burst: 400, rate: 150 }, guest: { size: 4000, burst: 60, rate: 15 } };  // size in characters, rate in messages per second
 
 const visits = new Map();
@@ -11,6 +11,13 @@ function tooMany(ip) {
   if (visits.size > 5000) visits.clear();
   if (!v || now - v.from > 60000) { visits.set(ip, { from: now, n: 1 }); return false; }
   return ++v.n > 300;
+}
+
+// A home connection keeps the first half of its IPv6 address while the rest changes
+function network(ip) {
+  if (!ip.includes(':')) return ip;
+  const [a, b] = ip.split('::').map(x => x ? x.split(':') : []);
+  return (b ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a).slice(0, 4).map(x => x.replace(/^0+(?=.)/, '')).join(':');
 }
 
 export default {
@@ -25,7 +32,7 @@ export default {
 };
 
 export class Room extends DurableObject {
-  heard = new WeakMap(); budget = new WeakMap(); banned = new Set();
+  heard = new WeakMap(); budget = new WeakMap(); removed = new Map();  // guest id: network. Newcomers from there are pointed out to the host
   crew = new Set();  // keys of everyone the host let in, longest-staying first
   owner = null; next = null; gone = 0;
 
@@ -33,18 +40,19 @@ export class Room extends DurableObject {
     super(ctx, env);
     // Cloudflare may unload a quiet room while people stay connected
     const here = ctx.getWebSockets().map(w => w.deserializeAttachment() || {}).filter(a => a.key).sort((a, b) => a.at - b.at);
-    for (const a of here) { if (a.as === 'host') this.owner = a.key; if (a.in || a.as === 'host') this.crew.add(a.key); }
+    for (const a of here) { if (a.as === 'host') { this.owner = a.key; this.removed = new Map(a.removed); } if (a.in || a.as === 'host') this.crew.add(a.key); }
   }
   async fetch(req) {
-    const ip = req.headers.get('CF-Connecting-IP') || '', all = this.ctx.getWebSockets();
-    if (this.banned.has(ip)) return new Response('Removed by the host', { status: 403 });
-    if (all.length >= GUESTS + 10 || all.filter(w => w.deserializeAttachment()?.ip === ip).length >= SAME_IP) return new Response('Full', { status: 503 });
+    const ip = network(req.headers.get('CF-Connecting-IP') || ''), all = this.ctx.getWebSockets();
+    if (all.length >= SOCKETS || all.filter(w => w.deserializeAttachment()?.ip === ip).length >= SAME_IP) return new Response('Full', { status: 503 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ ip });
     setTimeout(() => { if (server.readyState === 1 && !server.deserializeAttachment()?.as) this.end(server, 'idle'); }, 5000);
     return new Response(null, { status: 101, webSocket: client });
   }
+  // Kept with the host's connection too, which outlives an unload
+  saveRemoved(w) { w?.serializeAttachment({ ...w.deserializeAttachment(), removed: [...this.removed].slice(-15) }); }
   host() { return this.ctx.getWebSockets().find(w => w.readyState === 1 && w.deserializeAttachment()?.as === 'host'); }
   guests() { return this.ctx.getWebSockets().filter(w => w.readyState === 1 && w.deserializeAttachment()?.as === 'guest'); }
   send(w, m) { try { w?.send(JSON.stringify(m)); } catch {} }
@@ -69,7 +77,8 @@ export class Room extends DurableObject {
     this.heard.set(w, Date.now());
     if (!me.as) return this.enter(w, m, me);
     if (me.as === 'guest') { if (m.t === 'm') this.send(this.host(), { t: 'm', f: me.id, d: m.d }); return; }
-    // From the host. m: message to one guest or all (*), in: let a guest in, next: name the next host, shut: close a guest, ban: also keep them out
+    // From the host. m: message to one guest or all (*), in: let a guest in, next: name the next host, shut: close a guest, out: send a guest back to waiting, free: forget a removal
+    if (m.t === 'free') { this.removed.delete(m.to); this.saveRemoved(w); return; }
     const text = m.t === 'm' ? JSON.stringify({ t: 'm', d: m.d }) : null;
     for (const g of this.guests()) {
       const a = g.deserializeAttachment();
@@ -77,9 +86,11 @@ export class Room extends DurableObject {
       if (text) try { g.send(text); } catch {}
       else if (m.t === 'in') { g.serializeAttachment({ ...a, in: 1 }); this.crew.add(a.key); }
       else if (m.t === 'next' && a.in) this.next = a.key;
-      else if (m.t === 'shut' || m.t === 'ban') {
-        if (m.t === 'ban') { this.crew.delete(a.key); if (a.ip && a.ip !== me.ip) this.banned.add(a.ip); }
-        this.end(g, 'closed');
+      else if (m.t === 'shut') this.end(g, 'closed');
+      else if (m.t === 'out') {
+        g.serializeAttachment({ ...a, in: 0 }); this.crew.delete(a.key); if (this.next === a.key) this.next = null;
+        this.removed.set(a.id, a.ip); if (this.removed.size > 100) this.removed.delete(this.removed.keys().next().value);
+        this.saveRemoved(w);
       }
     }
   }
@@ -92,12 +103,11 @@ export class Room extends DurableObject {
       if (old ? !same && !(seen != null && at - seen > HOST_SILENT && this.mayHost(key, seen)) : !this.mayHost(key, this.gone)) { this.send(w, { t: 'taken' }); return this.end(w, 'taken'); }
       if (old) { this.left(old); this.end(old, 'replaced'); }
       this.owner = key; this.next = null; this.crew.add(key);
-      w.serializeAttachment({ ...me, as: 'host', key, at }); return this.send(w, { t: 'ok' });
+      w.serializeAttachment({ ...me, as: 'host', key, at }); this.saveRemoved(w); return this.send(w, { t: 'ok' });
     }
     if (!old) { this.send(w, { t: 'empty' }); return this.end(w, 'empty'); }
-    if (this.guests().length >= GUESTS + 2) { this.send(w, { t: 'full' }); return this.end(w, 'full'); }
     const id = crypto.randomUUID();
-    w.serializeAttachment({ ...me, as: 'guest', id, key, at }); this.send(w, { t: 'ok' }); this.send(old, { t: '+', id });
+    w.serializeAttachment({ ...me, as: 'guest', id, key, at }); this.send(w, { t: 'ok' }); this.send(old, { t: '+', id, near: [...this.removed.values()].includes(me.ip) });
   }
   left(w) {
     const me = w.deserializeAttachment(); if (!me?.as) return;
