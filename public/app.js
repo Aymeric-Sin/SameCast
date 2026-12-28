@@ -2,7 +2,7 @@
 const SET = Object.assign({ rooms: '', twitch: '', youtube: '' }, window.SAMECAST);
 const $ = id => document.getElementById(id);
 const put = (el, k, v) => { if (el[k] !== v) el[k] = v; };  // writing an unchanged value still costs a style pass
-const stage = $('stage'), MAX = 16, GAP = 10, BAR = 34, HOST = location.hostname || 'localhost';
+const stage = $('stage'), MAX = 16, GAP = 10, HOST = location.hostname || 'localhost';
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('mv.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('mv.' + k, JSON.stringify(v)); } catch {} }
@@ -421,6 +421,7 @@ function clock(t) {
 function span(t, from, to, at, text) {
   const bar = t.bar;
   if (!t.scrub) { put(bar, 'min', String(from)); put(bar, 'max', String(Math.ceil(to))); bar.value = at; }
+  bar.style.setProperty('--p', (100 * (bar.value - bar.min) / (bar.max - bar.min || 1)).toFixed(2));
   if (bar.getAttribute('aria-valuetext') !== text) bar.setAttribute('aria-valuetext', text);
 }
 setInterval(() => { if (!document.hidden) { tiles.forEach(clock); pauseLook(); } }, 1000);
@@ -512,7 +513,7 @@ addEventListener('message', e => {
   const t = tiles.find(t => inner(t) === e.source); if (!t) return;
   t.ears = !!e.data.mvEars; t.boost = booster = true; t.range.max = 300; t.range.value = t.vol; boost(t); volume(t); boostLook();
 });
-function volume(t) { const o = t.el.querySelector('.strip output'); o.hidden = !t.boost; o.textContent = t.vol + '%'; }
+function volume(t) { const o = t.el.querySelector('.strip output'); o.hidden = !t.api; put(o, 'textContent', t.vol + '%'); t.range.style.setProperty('--p', t.vol / t.range.max * 100); }
 function boostLook() {
   const s = $('boState');
   if (booster) { s.textContent = 'Installed. Streams can be matched by sound, and volume sliders go up to 300%. Quiet and normal sounds only get louder; peaks that would distort are held back.'; return; }
@@ -583,7 +584,7 @@ function make(info) {
   const key = (k, icon, cls = '') => `<button type="button" data-k="${k}" class="${cls}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[icon]}</svg></button>`;
   el.innerHTML = `<div class="fit"></div><div class="strip" draggable="true"><b></b><pre class="stats" hidden></pre>
     <div class="time" hidden><button type="button" class="tog q"></button><button type="button" class="b30 q" title="Back 30 seconds">-30</button><button type="button" class="b10 q" title="Back 10 seconds">-10</button><input class="q" type="range" step="1" aria-label="Position in the stream"><button type="button" class="fwd q" title="Forward 10 seconds">+10</button><button type="button" class="now"></button></div>
-    <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q" hidden></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}${key('mute', 'on')}</div>`;
+    <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q"></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}${key('mute', 'on')}</div>`;
   { const n = document.createElement('div'); n.className = 'note'; n.hidden = true; if (t.kind.startsWith('tw')) el.querySelector('b').after(n); else el.append(n); }  // a note over the player would pause Twitch
   t.fit = el.querySelector('.fit'); t.noteEl = el.querySelector('.note'); t.range = el.querySelector('.vol');
   t.k = Object.fromEntries([...el.querySelectorAll('[data-k]')].map(b => [b.dataset.k, b]));
@@ -722,11 +723,19 @@ function arrange(n, big, W, H, side, rail) {
   rest.splice(big, 0, main);
   return out(rest, grip);
 }
+// Height of the bar above each player, and how much controls grow on large screens
+let BAR = 42, scale = 1;
+function rescale() {
+  scale = Math.round(Math.max(1, Math.min(2.4, innerWidth / 1920, innerHeight / 940)) * 20) / 20;
+  BAR = Math.round((innerWidth < 700 || innerHeight < 500 ? 36 : 42) * scale);
+  document.documentElement.style.setProperty('--u', scale); document.documentElement.style.setProperty('--h', BAR / scale + 'px');
+}
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
 let base = null, baseN = 0, settle;
 function layout(animate, hold) {
   clearTimeout(settle);
   if (hold && base) settle = setTimeout(layout, 250);
+  rescale();
   const W = stage.clientWidth, H = stage.clientHeight;
   const { rects, grip } = arrange(tiles.length, focus ? tiles.indexOf(focus) : -1, W, H, opt.side, opt.rail);
   if (tiles.length && (!hold || !base || baseN !== tiles.length)) {
@@ -739,7 +748,7 @@ function layout(animate, hold) {
     const tw = t.kind.startsWith('tw'), ph = h - BAR, [mw, mh] = tw ? [400, 300] : [200, 200];  // minimum sizes set by Twitch and YouTube
     const up = Math.max(1, mw / w, mh / ph), [fw, fh] = hold && t.size ? t.size : [Math.round(w * up), Math.round(ph * up)];
     const aim = +opt.quality ? +opt.quality / fh / (window.devicePixelRatio || 1) : Math.max(1, base[0] / fw);
-    const z = tw ? 1 : +Math.max(.3, Math.min(10, lowered(t) ? Math.min(1, aim) : aim)).toFixed(3), id = [...r, fw, fh, z].join();
+    const z = tw ? 1 : +Math.max(.3, Math.min(10, lowered(t) ? Math.min(1, aim) : aim)).toFixed(3), id = [...r, fw, fh, z, BAR].join();
     if (t.at === id) return;
     t.at = id; t.size = [fw, fh];
     t.covered = Date.now();
@@ -748,7 +757,7 @@ function layout(animate, hold) {
     f.width = fw + 'px'; f.height = fh + 'px';
     if (tw) { f.zoom = k; f.left = dx / k + 'px'; f.top = dy / k + 'px'; }  // Twitch pauses players scaled with a transform
     else { f.zoom = z; f.transform = `translate(${dx / z}px,${dy / z}px) scale(${Math.abs(k / z - 1) < .005 ? 1 : k / z})`; }
-    t.el.classList.toggle('wide', w >= 760); t.el.classList.toggle('mid', w < 620); t.el.classList.toggle('slim', w < 480); t.el.classList.toggle('tiny', w < 330);
+    t.el.classList.toggle('wide', w / scale >= 1180); t.el.classList.toggle('mid', w / scale < 620); t.el.classList.toggle('slim', w / scale < 480); t.el.classList.toggle('tiny', w / scale < 330);
     if (animate && !tiles.some(t => t.kind.startsWith('tw')) && o && o.join() !== r.join() && !calm.matches) t.el.animate([{ transform: `translate(${o[0] - x}px,${o[1] - y}px) scale(${o[2] / w},${o[3] / h})` }, { transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
     t.r = r;
   });
@@ -761,7 +770,7 @@ function paint() {
     icon(t.k.mute, t.muted ? 'off' : 'on', (t.muted ? 'Unmute' : 'Mute') + (t.kind === 'kick' ? ' (reloads)' : ''), t.label);
     icon(t.k.big, t === focus ? 'grid' : 'big', t === focus ? 'Back to grid' : 'Make large', t.label);
     lab(t.k.re, 'Reload'); lab(t.k.del, 'Remove'); lab(t.range, 'Volume');
-    t.k.mute.hidden = t.range.hidden = !t.api; if (t.kind === 'kick') t.k.mute.hidden = false;
+    t.k.mute.hidden = t.range.hidden = !t.api; volume(t); if (t.kind === 'kick') t.k.mute.hidden = false;
     t.k.big.hidden = tiles.length < 2;
     put(t.strip, 'title', tiles.length > 1 && t !== focus ? 'Click to make large, drag to swap' : '');
   }
@@ -1132,7 +1141,7 @@ class Link {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === 'ok') { ok = this.met = true; this.say('open'); }
       else if (m.t === 'taken') { over = true; this.say('error', { type: 'unavailable-id' }); }
-      else if (m.t === '+') { const c = new End(this, m.id); this.ends.set(m.id, c); this.say('connection', c); }
+      else if (m.t === '+') { const c = new End(this, m.id); c.near = !!m.near; this.ends.set(m.id, c); this.say('connection', c); }
       else if (m.t === '-') this.drop(m.id);
       else if (m.t === 'm') this.ends.get(m.f || 'host')?.say('data', m.d);
     };
@@ -1155,7 +1164,7 @@ class End {
   send(d) { this.link.put(this.peer === 'host' ? { t: 'm', d } : { t: 'm', to: this.peer, d }); }
   admit() { this.link.put({ t: 'in', to: this.peer }); }
   heir() { this.link.put({ t: 'next', to: this.peer }); }
-  ban() { this.link.put({ t: 'ban', to: this.peer }); }
+  hold() { this.link.put({ t: 'out', to: this.peer }); }
   close() { if (this.peer === 'host') this.link.destroy(); else this.link.put({ t: 'shut', to: this.peer }); }
 }
 const AGAIN = SET.rooms ? 500 : 1500;
@@ -1167,11 +1176,14 @@ const print = async s => { try { return [...new Uint8Array(await crypto.subtle.d
 const KEY = (() => { try { return sessionStorage['mv.key'] ||= newCode() + newCode(); } catch { return newCode() + newCode(); } })();
 // ME is a secret only the host sees. MY is its hash, shown to everyone, so nobody can impersonate someone else
 let MY = ''; const known = print(ME).then(v => { MY = v; });
+// Recognizes a browser across tabs, so a removed person cannot return in a new one. Different for each session, and only the host gets it
+const WHO = store.get('who', null) || newCode(); store.set('who', WHO);
+const rulesOf = r => ({ lock: !!r?.lock, out: (Array.isArray(r?.out) ? r.out : []).slice(-50).map(o => ({ b: tidy(o?.b, 40), id: tidy(o?.id, 40), n: tidy(o?.n, 24), p: tidy(o?.p, 40) })) });
 const byStay = list => list.filter(p => !p.h && p.id).sort((a, b) => a.j - b.j);
-const keepHost = n => keep({ code: n.code, name: n.name, log: n.log, since: n.since, out: [...n.out] });
+const keepHost = n => keep({ code: n.code, name: n.name, log: n.log, since: n.since, rules: n.rules });
 function begin(role, code, name, log = []) {
   if (net) close();
-  net = { role, code, name, log, people: [], since: {}, conns: new Map(), out: new Set(), sent: '', beat: 0, tries: 0, up: false };
+  net = { role, code, name, log, people: [], since: {}, conns: new Map(), wait: new Map(), rules: { lock: false, out: [] }, sent: '', beat: 0, tries: 0, up: false };
   opt.chat = true; bring(SES);
   $('sLog').replaceChildren(); log.forEach(line);
   changed(); status(role === 'host' ? 'Opening the session…' : 'Joining…');
@@ -1187,11 +1199,11 @@ function status(text) { $('ses').classList.remove('up'); $('sState').textContent
 
 /* Host side */
 // how: new session, crown = handed over, resume = host reloaded, take = previous host vanished
-async function host(code, name, log, how = 'new', since = {}, said, crew, out) {
+async function host(code, name, log, how = 'new', since = {}, said, crew, rules) {
   if (!MY) await known;
   const n = begin('host', code, name, log), limit = { new: 20, crown: 20, resume: 6, take: 5 }[how];
   n.since = { ...since, [MY]: since[MY] || Date.now() };
-  n.out = new Set(out);
+  n.rules = rulesOf(rules);
   if (how !== 'take') keepHost(n);
   try { await peerLib(); } catch { if (net === n) { status('The connection service could not load. An ad blocker or your network may be stopping it.'); } return; }
   const start = () => {
@@ -1225,14 +1237,14 @@ function greet(n, c) {
     if (m.k === 'hello' && !g && !busy) {
       busy = true;
       if (n.conns.size >= ROOM) { c.send({ k: 'bye', why: 'This session is full.' }); return; }
-      const id = /^[a-z0-9]{12}$/.test(m.id) && m.id !== ME ? await print(m.id) : c.peer;
+      const id = /^[a-z0-9]{12}$/.test(m.id) && m.id !== ME ? await print(m.id) : c.peer, b = /^[a-z0-9]{12,40}$/.test(m.b) ? await print(m.b) : id;
       if (net !== n || c.open === false) return;
-      if (n.out.has(id)) { c.send({ k: 'bye', why: 'The host removed you from the session.' }); return; }
-      for (const [k, g] of n.conns) if (g.id === id) { n.conns.delete(k); g.c.close(); }
-      if (!m.again || !n.since[id]) n.since[id] = Date.now();
-      n.conns.set(c.peer, { c, id, name: tidy(m.name, 24) || 'Guest' }); c.admit?.(); keepHost(n);
-      c.send({ k: 'log', log: n.log.slice(-100) }); c.send(state());
-      if (!m.again) tell({ sys: 1, x: `${n.conns.get(c.peer).name} joined.` });
+      const w = { c, id, b, name: tidy(m.name, 24) || 'Guest', again: !!m.again };
+      const out = !n.since[id] && n.rules.out.some(o => o.b === b || o.id === id);
+      if (n.since[id] || !out && !n.rules.lock && !c.near) return admit(n, w);
+      for (const [k, x] of n.wait) if (x.id === id) { n.wait.delete(k); x.c.close(); }
+      n.wait.set(c.peer, { ...w, out }); c.send({ k: 'hold', out });
+      if (!out) toast(`${w.name} wants to join.`, 'Let in', () => letIn(n, c.peer), 15000);
       people();
     } else if (g && m.k === 'chat') {
       const now = Date.now(), x = tidy(m.x, 500);
@@ -1240,8 +1252,41 @@ function greet(n, c) {
       if (x && sent.length < 8) { sent.push(now); tell({ n: g.name, x, at: Math.max(now - 2000, Math.min(now, +m.at || now)), c: tidy(m.c, 20) }); }
     }
   });
-  const gone = () => { const g = n.conns.get(c.peer); if (net === n && g?.c === c) { n.conns.delete(c.peer); people(); if (!n.passing) setTimeout(() => { if (net === n && ![...n.conns.values()].some(x => x.id === g.id)) tell({ sys: 1, x: `${g.name} left.` }); }, 5000); } };
+  const gone = () => { if (n.wait.get(c.peer)?.c === c) { n.wait.delete(c.peer); if (net === n) people(); return; } const g = n.conns.get(c.peer); if (net === n && g?.c === c) { n.conns.delete(c.peer); people(); if (!n.passing) setTimeout(() => { if (net === n && ![...n.conns.values()].some(x => x.id === g.id)) tell({ sys: 1, x: `${g.name} left.` }); }, 5000); } };
   c.on('close', gone); c.on('error', gone);
+}
+function admit(n, w) {
+  const { c, id, b, name, again } = w;
+  for (const [k, g] of n.conns) if (g.id === id) { n.conns.delete(k); g.c.close(); }
+  if (!again || !n.since[id]) n.since[id] = Date.now();
+  n.conns.set(c.peer, { c, id, b, name }); c.admit?.(); keepHost(n);
+  c.send({ k: 'log', log: n.log.slice(-100) }); c.send(state());
+  if (!again) tell({ sys: 1, x: `${name} joined.` });
+  people();
+}
+function letIn(n, peer) {
+  const w = n.wait.get(peer);
+  if (net !== n || !w) return;
+  n.wait.delete(peer); admit(n, { ...w, again: false });
+}
+// Removed people stay connected without receiving anything, so the host can let them back in with one click
+function putOut(n, peer) {
+  const g = n.conns.get(peer) || n.wait.get(peer), was = n.conns.has(peer);
+  if (net !== n || !g) return;
+  n.conns.delete(peer); delete n.since[g.id];
+  n.rules.out = [...n.rules.out.filter(o => o.b !== g.b), { b: g.b, id: g.id, n: g.name, p: peer }].slice(-50);
+  g.c.hold?.(); g.c.send({ k: 'hold', out: true }); n.wait.set(peer, { ...g, out: true });
+  for (const x of n.wait.values()) if (x.b === g.b && !x.out) { x.out = true; x.c.send({ k: 'hold', out: true }); }
+  if (was) tell({ sys: 1, x: `${g.name} was removed.` });
+  keepHost(n); people();
+}
+function letBack(n, o) {
+  if (net !== n) return;
+  n.rules.out = n.rules.out.filter(x => x !== o); n.peer?.put?.({ t: 'free', to: o.p });
+  const back = [...n.wait].filter(([, x]) => x.b === o.b || x.id === o.id);
+  back.forEach(([k]) => letIn(n, k));
+  if (!back.length) { n.since[o.id] = Date.now(); toast(`${o.n} can join again with the invite link.`, 'Copy link', invite); }
+  keepHost(n); people();
 }
 const all = m => { if (net.peer?.cast) return net.peer.cast(m); for (const g of net.conns.values()) try { g.c.send(m); } catch {} };
 function tell(m) { net.log.push(m); net.log = net.log.slice(-200); line(m); all({ k: 'chat', m }); keepHost(net); }
@@ -1249,11 +1294,21 @@ function people() {
   const n = net;
   if (n.role === 'host') {
     n.people = [{ n: n.name, h: 1, id: MY, j: n.since[MY] }, ...[...n.conns].map(([peer, g]) => ({ peer, id: g.id, n: g.name, j: n.since[g.id] })).sort((a, b) => a.j - b.j)];
-    all({ k: 'people', people: n.people.map(({ n, h, id, j }) => ({ n, h, id, j })) });
+    all({ k: 'people', people: n.people.map(({ n, h, id, j }) => ({ n, h, id, j })), rules: n.rules });
     if (n.up) status(/^(localhost|127\.|\[::1)/.test(location.hostname) || location.protocol === 'file:'
       ? 'You are the host. The site is only on this computer for now, so invite links will not work for others until you put it online.'
       : 'You are the host. Share the invite link to let people in.');
   }
+  const mine = n.role === 'host', row = (name, ...acts) => {
+    const li = document.createElement('li'), a = document.createElement('span'); a.textContent = name; li.append(face(li, name), a);
+    for (const [text, f] of acts) { const x = document.createElement('button'); x.type = 'button'; x.textContent = text; x.setAttribute('aria-label', `${text}: ${name}`); x.onclick = f; li.append(x); }
+    return li;
+  };
+  const asks = mine ? [...n.wait].filter(([, w]) => !w.out) : [], outs = mine ? n.rules.out : [];
+  $('sAsk').hidden = !asks.length; $('sOut').hidden = !outs.length; $('sGate').hidden = !mine; $('sLock').checked = n.rules.lock;
+  $('sAskL').replaceChildren(...asks.map(([k, w]) => row(w.name, ['Let in', () => letIn(n, k)], ['Refuse', () => putOut(n, k)])));
+  $('sOutN').textContent = `Removed (${outs.length})`;
+  $('sOutL').replaceChildren(...outs.map(o => row(o.n, ['Let back in', () => letBack(n, o)])));
   $('sPeople').replaceChildren(...n.people.map(p => {
     const li = document.createElement('li'), a = document.createElement('span');
     a.textContent = p.n; li.append(face(li, p.n), a);
@@ -1261,7 +1316,7 @@ function people() {
     if (n.role === 'host' && p.peer) {
       const b = (text, f) => { const x = document.createElement('button'); x.type = 'button'; x.textContent = text; x.setAttribute('aria-label', `${text}: ${p.n}`); x.onclick = f; li.append(x); };
       b('Make host', () => pass(p.peer));
-      b('Remove', () => { const g = n.conns.get(p.peer); if (!g) return; g.c.send({ k: 'bye', why: 'The host removed you from the session.' }); n.out.add(g.id); keepHost(n); setTimeout(() => g.c.ban ? g.c.ban() : g.c.close(), 300); });
+      b('Remove', () => putOut(n, p.peer));
     }
     return li;
   }));
@@ -1306,7 +1361,8 @@ function pass(id, leave) {
 /* Guest side */
 async function join(code, name, log, again, since, crew) {
   if (!MY) await known;
-  const n = begin('guest', code, name, log);
+  const n = begin('guest', code, name, log), who = await print(WHO + ' ' + code);
+  if (net !== n) return;
   if (since) { n.met = true; n.since = since; }
   if (crew) n.people = crew;
   try { await peerLib(); } catch { if (net === n) status('The connection service could not load. An ad blocker or your network may be stopping it.'); return; }
@@ -1318,7 +1374,7 @@ async function join(code, name, log, again, since, crew) {
     const line = byStay(n.people), rank = n.people.length ? line.findIndex(p => p.id === MY) : 5;
     if (n.met && rank >= 0 && gone() > 9000 + rank * 9000) {
       const old = n.people.find(p => p.h)?.n;
-      host(code, name, n.log, 'take', n.people.length ? Object.fromEntries(line.map(p => [p.id, p.j])) : n.since, `${old || 'The host'} dropped out. ${name} is now the host.`, n.people);
+      host(code, name, n.log, 'take', n.people.length ? Object.fromEntries(line.map(p => [p.id, p.j])) : n.since, `${old || 'The host'} dropped out. ${name} is now the host.`, n.people, n.rules);
       return;
     }
     if (gone() > 180000) { status('The host is gone. Leave the session, or keep watching on your own.'); return; }
@@ -1333,7 +1389,7 @@ async function join(code, name, log, again, since, crew) {
     p.on('open', () => {
       if (old()) return;
       const c = n.conn = p.connect('samecast-' + code, { reliable: true, serialization: 'json' });
-      c.on('open', () => { if (old()) return; c.send({ k: 'hello', id: ME, name, again: !!(n.met || again) }); n.rtt = Infinity; for (let i = 0; i < 6; i++) setTimeout(() => ping(n), i * 150); });
+      c.on('open', () => { if (old()) return; c.send({ k: 'hello', id: ME, b: who, name, again: !!(n.met || again) }); n.rtt = Infinity; for (let i = 0; i < 6; i++) setTimeout(() => ping(n), i * 150); });
       c.on('data', m => { if (!old() && m && typeof m === 'object') { n.heard = n.lost = Date.now(); hear(n, m); } });
       c.on('close', () => { if (!old()) retry(); });
     });
@@ -1349,12 +1405,19 @@ function hear(n, m) {
     if (rtt <= n.rtt * 1.05 + 1) { n.rtt = Math.min(n.rtt, rtt); n.skew = m.h + rtt / 2 - Date.now(); }
     return;
   }
-  if (!n.up) { clearTimeout(n.retry); n.up = n.met = true; status('You are a guest. The host picks the streams and controls pause and live. Your view, sound and quality are yours.'); }
+  if (m.k === 'hold') {
+    if (m.out) n.held ||= n.met ? 'The host removed you from the session.' : 'The host has not let you in.'; else n.held = '';
+    if (n.met && n.held) toast(n.held);
+    clearTimeout(n.retry); n.up = n.met = false; n.people = []; n.log = []; $('sLog').replaceChildren(); mirror([], Date.now()); people();
+    status(n.held ? n.held + ' Keep this page open: if they change their mind, you join automatically.' : 'Waiting for the host to let you in…');
+    return;
+  }
+  if (!n.up) { clearTimeout(n.retry); n.held = ''; n.up = n.met = true; status('You are a guest. The host picks the streams and controls pause and live. Your view, sound and quality are yours.'); }
   if (m.k === 'state' && Array.isArray(m.tiles)) mirror(m.tiles, typeof m.at === 'number' && n.skew != null ? Math.min(Date.now(), m.at - n.skew) : Date.now());
-  else if (m.k === 'people' && Array.isArray(m.people)) { n.people = m.people.slice(0, ROOM + 1).map(p => ({ n: tidy(p?.n, 24), h: !!p?.h, id: tidy(p?.id, 40), j: +p?.j || 0 })); people(); }
+  else if (m.k === 'people' && Array.isArray(m.people)) { n.people = m.people.slice(0, ROOM + 1).map(p => ({ n: tidy(p?.n, 24), h: !!p?.h, id: tidy(p?.id, 40), j: +p?.j || 0 })); n.rules = rulesOf(m.rules); people(); }
   else if (m.k === 'log' && Array.isArray(m.log)) { n.log = notes(m.log); $('sLog').replaceChildren(); n.log.forEach(line); }
   else if (m.k === 'chat' && note(m.m)) { const x = note(m.m); n.log = [...n.log, x].slice(-200); line(x, true); }
-  else if (m.k === 'crown') { const { code, name } = n; host(code, name, m.log ? notes(m.log) : n.log, 'crown', Object.fromEntries(Object.entries(m.since && typeof m.since === 'object' ? m.since : {}).filter(([k, v]) => k.length < 41 && typeof v === 'number').slice(0, 200))); toast('You are the host now.'); }
+  else if (m.k === 'crown') { const { code, name } = n; host(code, name, m.log ? notes(m.log) : n.log, 'crown', Object.fromEntries(Object.entries(m.since && typeof m.since === 'object' ? m.since : {}).filter(([k, v]) => k.length < 41 && typeof v === 'number').slice(0, 200)), null, null, n.rules); toast('You are the host now.'); }
   else if (m.k === 'bye') { close(); changed(); toast(tidy(m.why, 100)); }
 }
 function mirror(list, got) {
@@ -1443,7 +1506,7 @@ function follow(t) {
 }
 setInterval(() => {
   if (net?.role === 'host') publish();
-  else if (guest()) { tiles.forEach(follow); if (net.up && Date.now() - net.heard > 8000) net.redial(); }
+  else if (guest()) { tiles.forEach(follow); if ((net.up || net.conn?.open) && Date.now() - net.heard > 8000) net.redial(); }
 }, 200);
 setInterval(() => { if (guest() && net.up) { net.rtt *= 1.1; ping(net); } }, 5000);
 setInterval(() => { if (net) for (const t of tiles) if (t.playing && t.api?.time) try { fine(t); } catch {} }, 60);
@@ -1521,14 +1584,15 @@ async function invite() {
   try { await navigator.clipboard.writeText(url); toast('Invite link copied.'); } catch { toast(url); }
 }
 $('sCopy').onclick = invite;
+$('sLock').onchange = () => { if (net?.role !== 'host') return; net.rules.lock = $('sLock').checked; keepHost(net); people(); };
 $('sGo').onclick = () => { const next = byStay(net.people)[0]; if (next) pass(next.peer, true); };
 $('sEnd').onclick = () => {
-  if (net.role === 'host') { all({ k: 'bye', why: 'The host ended the session.' }); keep(null); const n = net; net = { ...n, peer: null }; setTimeout(() => n.peer?.destroy(), 400); }
+  if (net.role === 'host') { const m = { k: 'bye', why: 'The host ended the session.' }; all(m); for (const w of net.wait.values()) w.c.send(m); keep(null); const n = net; net = { ...n, peer: null }; setTimeout(() => n.peer?.destroy(), 400); }
   close(); changed();
 };
 function resumeHost() {
   let v = null; try { v = JSON.parse(sessionStorage.getItem('mv.host')); } catch {}
-  if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since, null, null, v.out);
+  if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since, null, null, v.rules);
 }
 addEventListener('pagehide', () => { const p = net?.peer; net = null; try { p?.destroy(); } catch {} });  // net first, or closing connections announces guests as leaving
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
@@ -1642,10 +1706,10 @@ addEventListener('hashchange', () => { if (location.hash !== mine && !joining())
 
 /* Controls */
 let toastTimer;
-function toast(text, label, act) {
+function toast(text, label, act, ms = 6000) {
   const el = $('toast'); el.hidden = false; el.textContent = text;
   if (label) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { el.hidden = true; act(); }; el.append(b); }
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 const shiftAll = by => { if (!locked() && lineup) lineShift(by); tiles.forEach(t => { if (!t.lined) skip(t, by); }); };
 const act = {

@@ -85,7 +85,7 @@
   </div>
   <aside id="chat" aria-label="Chat" hidden>
     <div id="tabRow"><div id="tabs" role="tablist"></div><button type="button" id="tPrev" data-i="prev" title="Show earlier tabs"></button><button type="button" id="tNext" data-i="next" title="Show more tabs"></button><button type="button" id="cSplit" data-i="split" title="Show several chats at once"></button></div><div id="rooms"><section id="ses" class="room" aria-label="Session" hidden><header><b>Session</b></header>
-      <div id="sTop"><p id="sState"></p><ul id="sPeople"></ul><div><button type="button" id="sCopy" title="Copy the invite link">Invite</button><button type="button" id="sGo" title="The guest who has been here the longest becomes the host" hidden>Leave</button><button type="button" id="sEnd">End for everyone</button></div></div>
+      <div id="sTop"><p id="sState"></p><section id="sAsk" hidden><b>Waiting to join</b><ul id="sAskL"></ul></section><ul id="sPeople"></ul><details id="sOut" hidden><summary id="sOutN"></summary><ul id="sOutL"></ul></details><label id="sGate" hidden><input type="checkbox" id="sLock">Approve each new person</label><div><button type="button" id="sCopy" title="Copy the invite link">Invite</button><button type="button" id="sGo" title="The guest who has been here the longest becomes the host" hidden>Leave</button><button type="button" id="sEnd">End for everyone</button></div></div>
       <ol id="sLog" aria-live="polite"></ol>
       <form id="sForm"><input type="text" id="sText" maxlength="500" aria-label="Message" placeholder="Message or link" autocomplete="off"><button data-i="send" title="Send"></button></form>
     </section></div>

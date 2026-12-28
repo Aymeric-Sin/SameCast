@@ -6,6 +6,7 @@
   font:15px/1.45 Onest,system-ui,sans-serif}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 html,body{height:100%;margin:0}
+#desk,#chat,#empty,#toast,#line>*,dialog{zoom:var(--u)}
 body{height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);overflow:hidden;accent-color:var(--ink);scrollbar-color:var(--line) transparent;scrollbar-width:thin}
 #wall{position:fixed;inset:0;z-index:-1;overflow:hidden}
 #wall i{position:absolute;inset:calc(var(--blur)*-2);background:center/cover no-repeat;filter:blur(var(--blur))}
@@ -46,15 +47,21 @@ main{flex:1;display:flex;min-height:0}
 .fit{position:absolute;inset:0 auto auto 0;transform-origin:0 0}
 .fit>*,.fit iframe,.fit video{display:block;width:100%;height:100%;border:0}
 /* Twitch pauses covered players, so controls sit above the picture */
-.strip{position:absolute;inset:0 0 auto;height:34px;overflow:hidden;contain:strict;display:flex;align-items:center;gap:2px;padding:0 3px 0 12px;background:var(--bar);color:var(--ink);cursor:pointer}
-.strip b{flex:0 1 auto;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px}
-.strip :focus-visible{outline-offset:-2px}.strip button{height:28px;min-width:28px;padding:0 6px;flex:none;display:grid;place-items:center;background:none;font-size:13px;font-variant-numeric:tabular-nums;border-radius:7px}
-.strip button:hover{background:var(--line)}.strip button:disabled{opacity:1}.strip svg{width:17px;height:17px}
+.strip{position:absolute;inset:0 0 auto;zoom:var(--u);height:var(--h);overflow:hidden;contain:strict;display:flex;align-items:center;gap:2px;padding:0 3px 0 12px;background:var(--bar);color:var(--ink);cursor:pointer}
+.strip b{flex:0 1 auto;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:15px}
+.strip:has(.time:not([hidden])) b{max-width:24%}.guest .strip b,.tile:not(:hover,:focus-within) .strip b{max-width:none}
+.strip :focus-visible{outline-offset:-2px}.strip button{height:32px;min-width:32px;padding:0 6px;flex:none;display:grid;place-items:center;background:none;font-size:14px;font-variant-numeric:tabular-nums;border-radius:7px}
+.strip button:hover{background:var(--line)}.strip button:disabled{opacity:1}.strip svg{width:19px;height:19px}
 .time{flex:1 1 60%;display:flex;align-items:center;gap:2px}.time input{flex:1;margin:0 6px}.time .now{margin-left:auto}
-.strip input{accent-color:var(--ink);cursor:pointer}.vol{width:76px;flex:none;margin:0 4px}.strip output{font-size:13px;font-variant-numeric:tabular-nums;min-width:36px;text-align:right}
+.strip input{--fill:linear-gradient(90deg,var(--ink) calc(var(--p,0)*1%),color-mix(in oklab,var(--ink) 30%,transparent) 0);appearance:none;-webkit-appearance:none;height:32px;min-width:0;background:none;cursor:pointer}
+.strip input::-webkit-slider-runnable-track{height:9px;border-radius:5px;background:var(--fill)}
+.strip input::-moz-range-track{height:9px;border-radius:5px;background:var(--fill)}
+.strip input::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-4.5px;border-radius:50%;background:var(--ink)}
+.strip input::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:var(--ink)}
+.vol{width:92px;flex:none;margin:0 2px 0 6px}.strip output{font-size:14px;font-variant-numeric:tabular-nums;min-width:42px;text-align:right;margin-right:4px}
 @media(hover:hover){.tile:not(:hover,:focus-within) :is(.q,.time .now:is(:disabled,.on)){display:none}.tile:not(:hover,:focus-within) .time{flex:none}}
 .tile:not(.wide):is(:hover,:focus-within) .strip:has(.time:not([hidden])) b{display:none}
-.tile.mid :is(.fwd,.b30),.tile.slim :is(.vol,output),.tile.tiny :is(.x,.time input){display:none}
+.tile.mid .vol{width:60px}.tile.mid :is(.fwd,.b30,[data-k=re]),.tile.slim :is(.vol,output,.b10),.tile.tiny :is(.x,.time input){display:none}
 .gone{display:none!important}.guest .gone:not([hidden]){display:block!important;font-size:13px;color:var(--soft);white-space:nowrap;padding:0 8px;font-variant-numeric:tabular-nums}
 .stats{margin:0;font:12px/1 Onest,sans-serif;font-variant-numeric:tabular-nums;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;padding:0 8px}
 .tile:is(:hover,:focus-within) .strip:has(.time:not([hidden])) .stats{display:none}
@@ -84,8 +91,9 @@ main{flex:1;display:flex;min-height:0}
 .split #cPop{display:none}#tabs button:only-child{background:none;font-weight:600;font-size:16px;cursor:default}
 #sTop{padding:2px 14px 14px;display:grid;gap:12px}#sTop p{margin:0;font-size:14px;color:var(--soft)}.up #sState{display:none}
 #sTop div{display:flex;gap:6px}#sTop div button{height:34px;padding:0 12px;font-size:14px}#sCopy{flex:1}#sEnd{background:none;color:var(--red)}#sEnd:hover{background:color-mix(in oklab,var(--red) 18%,transparent)}
-#sPeople{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:26vh;overflow:auto}#sPeople li{display:flex;gap:9px;align-items:center;min-height:36px}
-#sPeople span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sPeople small{color:var(--soft);font-size:13px}#sPeople li button{height:28px;padding:0 9px;font-size:13px;flex:none}
+#sTop ul{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:26vh;overflow:auto}#sTop li{display:flex;gap:9px;align-items:center;min-height:36px}
+#sTop li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sPeople small{color:var(--soft);font-size:13px}#sTop li button{height:28px;padding:0 9px;font-size:13px;flex:none}
+#sGate{display:flex;gap:9px;align-items:center;font-size:14px;cursor:pointer}#sGate[hidden]{display:none}#sOut summary{cursor:pointer;font-size:14px;color:var(--soft)}#sAsk b{font-size:14px}
 @media(hover:hover){#sPeople li:not(:hover,:focus-within) button{opacity:0}}
 #ses i{width:28px;height:28px;flex:none;border-radius:50%;display:grid;place-items:center;font-style:normal;font-weight:700;font-size:13px;color:#16161d;background:oklch(.78 .11 var(--hue))}
 #sLog{list-style:none;margin:0;padding:14px;flex:1;overflow:auto;display:flex;flex-direction:column;overflow-wrap:anywhere;border-top:1px solid var(--line)}#sLog>:first-child{margin-top:auto}
@@ -98,7 +106,7 @@ main{flex:1;display:flex;min-height:0}
 #talk{display:flex;flex-wrap:wrap;gap:6px;padding:8px}#talk button{height:30px;font-size:14px;padding:0 10px;background:none;color:var(--soft)}#talk button:hover{background:var(--field);color:var(--ink)}#talk #cWhy{margin-left:auto}#cHelp{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;padding:4px 6px}#cHelp button{background:var(--field);color:var(--ink)}#talk small{flex-basis:100%}
 @media(max-width:800px) and (orientation:portrait){main{flex-direction:column}#chat{width:auto;height:46%;margin:0 8px 8px}}
 @media(max-width:1000px) and (orientation:landscape){#chat{width:min(300px,38%)}}
-@media(max-width:800px) and (orientation:portrait),(max-height:500px){#sTop{padding:0 12px 8px;gap:6px}#sPeople{max-height:76px}#sLog{min-height:0}}
+@media(max-width:800px) and (orientation:portrait),(max-height:500px){#sTop{padding:0 12px 8px;gap:6px;max-height:60%;overflow:auto;flex:none}#sTop ul{max-height:none;overflow:visible}#sLog{min-height:0}}
 
 #menu{position:fixed;inset:52px 12px auto auto;margin:0;border:0;padding:6px;border-radius:12px;background:var(--panel);color:var(--ink);box-shadow:0 12px 50px #0006;min-width:230px}
 #menu{display:grid;z-index:40}#menu button{display:flex;align-items:center;justify-content:flex-start;padding:0 12px;height:40px;gap:12px;background:none}#menu button:hover{background:var(--field)}
@@ -112,7 +120,7 @@ main{flex:1;display:flex;min-height:0}
 #keys{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0;font-size:14px}#keys dt{font-weight:600}#keys dd{margin:0;color:var(--soft)}
 
 #line{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);width:min(560px,calc(100vw - 24px));max-height:60dvh;overflow:auto;background:var(--panel);border-radius:14px;padding:16px 18px;z-index:25;box-shadow:0 12px 50px #0006}
-@media(min-width:900px){#opts>div{width:350px}#line{left:auto;right:12px;bottom:12px;transform:none;width:350px;max-height:calc(100dvh - 66px)}#line header{cursor:move;touch-action:none;user-select:none}
+@media(min-width:900px){#opts>div{width:350px}#line{left:auto;right:12px;bottom:12px;transform:none;width:calc(350px*var(--u));max-height:calc(100dvh - 66px)}#line header{cursor:move;touch-action:none;user-select:none}
   /* Keep Twitch players uncovered */
   .tw #opts>div,.tw #line{box-shadow:none;border:1px solid var(--line)}.tw:has(#opts[open],#line:not([hidden])):not(:has(#chat:not([hidden]))) main{margin-right:362px}}
 #line header{display:flex;justify-content:space-between;align-items:center;gap:10px}#line h2{font-size:17px;margin:0;font-weight:600}#line p{margin:4px 0 10px;font-size:14px;color:var(--soft)}
@@ -121,7 +129,7 @@ main{flex:1;display:flex;min-height:0}
 
 dialog{background:var(--panel);color:var(--ink);border:0;border-radius:16px;padding:26px;width:min(430px,92vw);box-shadow:0 20px 80px #0008}dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 8px;font-size:23px;line-height:1.15;font-weight:600;letter-spacing:-.01em}dialog p{margin:0 0 16px;color:var(--soft)}dialog form label{display:block;margin-bottom:5px}#dForm .row{margin-top:16px}
-#who{width:min(620px,94vw);max-height:86dvh}#who[open]{display:flex;flex-direction:column}#who h2{display:flex;justify-content:space-between;align-items:center;gap:12px}#who h2 button{font-size:15px;font-weight:400;letter-spacing:0}
+#who{width:min(620px,94vw);max-height:calc(86dvh/var(--u))}#who[open]{display:flex;flex-direction:column}#who h2{display:flex;justify-content:space-between;align-items:center;gap:12px}#who h2 button{font-size:15px;font-weight:400;letter-spacing:0}
 #wForm{display:flex;gap:6px;margin:6px 0 14px}#wList{list-style:none;margin:0;padding:0;overflow:auto;flex:1}#who summary{cursor:pointer;color:var(--soft);font-size:14px}#who details small{display:block;margin:8px 0}
 #wList li{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}#wList li:not(.on){color:var(--soft)}#wList .t{flex:1}#wList b{font-weight:600}#wList .t span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;color:var(--soft)}
 #wList i{width:8px;height:8px;border-radius:50%;background:var(--line);flex:none}#wList button{flex:none;height:32px}
