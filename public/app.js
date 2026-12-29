@@ -870,10 +870,15 @@ function make(info) {
   return t;
 }
 let drag = null;
+function tileLabel(t) {
+  if (t.kind !== 'tw' && t.kind !== 'twvod') return t.label;
+  const copies = tiles.filter(o => o.kind === t.kind && o.ref === t.ref);
+  return copies.length > 1 && copies.includes(t) ? '#' + (copies.indexOf(t) + 1) + ' ' + t.label : t.label;
+}
 function name(t, s) {
   if (s) t.label = s;
-  t.el.querySelector('.strip b').textContent = t.label;
-  t.el.setAttribute('aria-label', t.label);
+  t.el.querySelector('.strip b').textContent = tileLabel(t);
+  t.el.setAttribute('aria-label', tileLabel(t));
 }
 function popup(url, w = 420, h = 720, x, y) {
   x ??= screenX + Math.max(0, outerWidth - w - 24); y ??= screenY + 70;
@@ -1137,6 +1142,7 @@ $('cPop').onclick = () => popChat(tab);
 $('cIn').onclick = () => tab && popup(room(tab).site, 1000, 760);
 $('cRe').onclick = () => { rooms.get(tab)?.remove(); rooms.delete(tab); chat(); };
 function changed() {
+  for (const t of tiles) if (t.kind === 'tw' || t.kind === 'twvod') name(t);
   if (bridge) wants();
   mix();
   sizes(); chat(); layout(true); paint(); tiles.forEach(quality);
@@ -1187,6 +1193,11 @@ async function lineStart(taped0) {
   }
   clearInterval(lineup?.timer);
   lineup = { timer: setInterval(lineTick, 200), e: isFinite(e) ? e : clockNow(), at: Date.now(), still: false, ref, grace: Date.now() + 3000 };
+  // Twitch seeks reload video. Follow one real player instead of chasing a wall clock on both.
+  if (set.every(t => t.kind === set[0].kind) && ['tw', 'twvod'].includes(set[0].kind) && !ref) {
+    lineup.anchor = set.find(t => !t.muted) || set[0];
+    for (const t of set) { t.bias = 0; t.driftSince = null; t.manualAt = 0; }
+  }
   if (jumped && !ref) lineSettle();
   if (taped) toast('Twitch can only wait for the others in its recording, so this group plays about a minute and a half behind live.');
   lineShow(); poke();
@@ -1205,6 +1216,11 @@ function lineSettled(set) {
 async function lineLive() {
   const set = tiles.filter(t => t.lined), tw = set.filter(t => t.kind === 'tw'), on = set.filter(t => t.isLive);
   if (!on.length) return;
+  if (lineup.anchor && tw.length === set.length) {
+    lineStop();
+    for (const t of set) { relearn(t); t.api.live(); }
+    poke(); return;
+  }
   if (lineup.ref) return toast('These streams are already as live as they can be together.');
   if (tw.length === 1) {
     lineStop(); tw[0].api.live(); for (const t of on) if (t !== tw[0]) { relearn(t); t.api.live(); }
@@ -1224,6 +1240,15 @@ function lineShift(by) {
   let to = eventNow() + by;
   for (const t of tiles) if (t.lined && t.isLive && t.epoch != null) to = Math.min(to, (t.kind === 'tw' ? clockNow() - 45 : t.epoch + t.api.where().end - (t.best || 4)) - t.trim);
   if (lineup.ref) return toast(`${lineup.ref.label} is live on Twitch, so this group cannot move. Rewind it first, then line up again.`);
+  if (lineup.anchor && by) {
+    if (lineup.anchor.kind === 'twvod') to = Math.min(to, ...tiles.filter(t => t.lined).map(t => t.epoch + t.api.where().end - 1 - t.trim));
+    to = Math.max(to, ...tiles.filter(t => t.lined).map(t => t.epoch - t.trim));
+    for (const t of tiles) if (t.lined) {
+      t.manualAt = 0; t.hold = Date.now() + 3000; t.fixes = 0; t.driftSince = null;
+      t.api.seek(to + t.trim - t.epoch, lineup.still);
+    }
+    lineup.e = to; lineup.at = Date.now(); lineup.grace = Date.now() + 3000; poke(); return;
+  }
   lineup.e = to; lineup.at = Date.now(); lineup.settle = 0; lineup.live = false; for (const t of tiles) if (t.lined) { t.hold = 0; t.fixes = 0; t.nudge = null; } lineTick(); poke();
 }
 function linePause(still) {
@@ -1236,6 +1261,7 @@ function lineTick() {
   if (!lineup) return;
   const set = tiles.filter(t => t.lined);
   if (guest() || set.length < 2) return lineStop();
+  if (lineup.anchor) return twitchTick(set);
   if (lineup.settle) { if (Date.now() > lineup.settle) lineSettled(set); return; }
   if (lineup.ref && !lineup.still) { const c = liveClock(lineup.ref); if (Math.abs(c - eventNow()) > .7) { lineup.e = c; lineup.at = Date.now(); } }
   for (const t of set) {
@@ -1249,26 +1275,74 @@ function lineTick() {
     } catch {}
   }
 }
+function twitchTick(set) {
+  const a = lineup.anchor, now = Date.now();
+  if (!set.includes(a)) return lineStop();
+  if (set.some(t => !canLine(t) || t.past?.want != null)) return;
+  if (now > lineup.grace) {
+    for (const t of set) if (now > t.hold && t.api.paused() !== lineup.still) return linePause(!lineup.still);
+  }
+  if (now < a.hold || (!lineup.still && !a.api.moving())) return;
+  const at = a.api.where().pos + a.epoch - a.trim;
+  if (!Number.isFinite(at)) return;
+  lineup.e = at; lineup.at = now; a.off = 0;
+  for (const t of set) {
+    if (t === a || now < t.hold) continue;
+    const to = Math.max(0, at + t.trim - t.epoch);
+    const off = t.off = t.api.where().pos - to;
+    if (t.manualAt) {
+      if (now < t.manualAt) continue;
+      t.manualAt = 0;
+    } else {
+      if (Math.abs(off) < .4) { t.driftSince = null; t.fixes = 0; continue; }
+      if (lineup.still || !t.api.moving() || t.fixes >= 3) continue;
+      t.driftSince ??= now;
+      if (now - t.driftSince < 1000) continue;
+    }
+    t.driftSince = null; t.fixes++; t.hold = now + 3500;
+    t.api.seek(to, lineup.still);
+  }
+}
 function nudge(t, d) {
   if (lineup?.ref === t) { for (const o of tiles) if (o.lined && o !== t) o.trim = +(o.trim - d).toFixed(2); }
   else t.trim = +((t.trim || 0) + d).toFixed(2);
+  if (lineup?.anchor) {
+    for (const o of tiles) if (o.lined && o !== lineup.anchor && (t === lineup.anchor || o === t)) {
+      o.manualAt = Date.now() + 220; o.fixes = 0; o.hold = 0;
+    }
+    lineShow(); return;
+  }
   for (const o of tiles) { o.fixes = 0; if (o.kind.startsWith('tw')) o.hold = 0; }
   if (lineup) lineShift0(); lineShow();
 }
 const lineShift0 = () => { if (!lineup.ref) { const live = lineup.live; lineShift(0); lineup.live = live; } };
+function lineHint() {
+  const live = tiles.filter(t => picked.has(t) && canLine(t) && t.kind === 'tw' && !t.past);
+  if (lineup) return;
+  $('lGo').textContent = 'Line up';
+  $('lHint').textContent = 'Pick streams of the same event. Lives are matched by time, and copies of one video by position. Different videos have no clock, so first put each one at the same moment.';
+  if (live.length < 2) return;
+  const lag = live.map(t => t.lag);
+  const gap = lag.every(x => Number.isFinite(x) && x > 0) ? Math.max(...lag) - Math.min(...lag) : null;
+  $('lHint').textContent = (gap != null && live.every(t => t.ref === live[0].ref)
+    ? 'Estimated live gap: ' + gap.toFixed(1) + ' s. ' : '') +
+    'Sync uses Twitch recordings about 100 seconds behind live. Close this panel to stay live.';
+  $('lGo').textContent = 'Sync recordings';
+}
 function lineShow() {
   if ($('line').hidden) return;
   for (const t of picked) if (!tiles.includes(t)) picked.delete(t);
-  $('lHint').textContent = lineup ? 'Watch for something both show, like a kill or a goal. If one stream shows it late, press + on it.' : 'Pick streams of the same event. Lives are matched by time, and copies of one video by position. Different videos have no clock, so first put each one at the same moment.';
+  if (lineup) $('lHint').textContent = lineup.anchor ? 'Following ' + tileLabel(lineup.anchor) + '. Press + on the picture that shows the action late.' : 'Watch for something both show, like a kill or a goal. If one stream shows it late, press + on it.';
   $('lEar').hidden = !lineup; $('lEar').disabled = !!hearing || !tiles.filter(t => t.lined).every(t => t.ears); $('lEar').title = $('lEar').disabled && !hearing ? 'Needs the companion extension (Settings, Sound)' : '';
   if (hearing || (lineup && heardNote)) lineHead();
   $('lGo').textContent = lineup ? 'Stop lining up' : 'Line up';
+  lineHint();
   $('lList').replaceChildren(...tiles.map(t => {
     const li = document.createElement('li'), l = document.createElement('label'), c = document.createElement('input'), n = document.createElement('span');
-    c.type = 'checkbox'; c.checked = picked.has(t); c.disabled = !!lineup || !canLine(t); c.onchange = () => c.checked ? picked.add(t) : picked.delete(t);
-    n.textContent = t.label; l.append(c, n); li.append(l);
+    c.type = 'checkbox'; c.checked = picked.has(t); c.disabled = !!lineup || !canLine(t); c.onchange = () => { c.checked ? picked.add(t) : picked.delete(t); lineHint(); };
+    n.textContent = tileLabel(t); l.append(c, n); li.append(l);
     if (t.lined) {
-      const b = (x, d) => { const e = document.createElement('button'); e.type = 'button'; e.textContent = x; e.setAttribute('aria-label', `${x} seconds: ${t.label}`); e.onclick = () => nudge(t, d); li.append(e); }, o = document.createElement('output');
+      const b = (x, d) => { const e = document.createElement('button'); e.type = 'button'; e.textContent = x; e.setAttribute('aria-label', `${x} seconds: ${tileLabel(t)}`); e.onclick = () => nudge(t, d); li.append(e); }, o = document.createElement('output');
       b('-1', -1); b('-0.2', -.2); o.textContent = (t.trim > 0 ? '+' : '') + (t.trim || 0).toFixed(Math.round((t.trim || 0) * 100) % 10 ? 2 : 1) + ' s'; li.append(o); b('+0.2', .2); b('+1', 1);
     }
     return li;
@@ -1364,6 +1438,7 @@ async function matchSound() {
     for (const [t, late] of placed) if (late) t.trim = Math.round(((t.trim || 0) + late) * 100) / 100;
     for (const t of set) { t.fixes = 0; t.nudge = null; t.hold = 0; }
     if (lineup.ref && set.some(t => t !== lineup.ref && t.isLive && eventNow() + t.trim > t.epoch + t.api.where().end - (t.best || 4))) { lineStop(); await lineStart(true); if (!lineup) return; }
+    else if (lineup.anchor) { for (const t of set) if (t !== lineup.anchor) t.manualAt = Date.now(); }
     else lineShift0();
   }
   const lost = set.filter(t => !placed.has(t));
@@ -2071,7 +2146,12 @@ const act = {
   grid: () => setFocus(null), focus: () => setFocus(focus || tiles[0]),
   side: () => { opt.side = opt.side === 'right' ? 'left' : 'right'; changed(); },
   mute: () => { const m = tiles.some(t => !t.muted); for (const t of tiles) if (t.muted !== m) setMuted(t, m); },
-  live: () => !locked() && ((lineup && lineLive()), tiles.filter(t => !t.lined)).forEach(t => canMove(t) ? goLive(t) : t.kind === 'file' && t.api?.live()),
+  live: () => {
+    if (locked()) return;
+    const rest = tiles.filter(t => !t.lined);
+    if (lineup) lineLive();
+    rest.forEach(t => canMove(t) ? goLive(t) : t.kind === 'file' && t.api?.live());
+  },
   pause: () => { const p = !allPaused(); tiles.forEach(t => { toggle(t, p); }); pauseLook(p); },
   back: () => shiftAll(-10),
   clear: () => {
