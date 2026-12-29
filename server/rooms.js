@@ -17,7 +17,7 @@ function tooMany(ip, max = 300) {
 // A home connection keeps the first half of its IPv6 address while the rest changes
 function network(ip) {
   if (!ip.includes(':')) return ip;
-  const [a, b] = ip.split('::').map(x => x ? x.split(':') : []);
+  const [a, b] = ip.toLowerCase().split('::').map(x => x ? x.split(':') : []);
   return (b ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a).slice(0, 4).map(x => x.replace(/^0+(?=.)/, '')).join(':');
 }
 
@@ -25,15 +25,20 @@ function network(ip) {
 // Returns only those addresses and the title, never the page itself
 const allowed = u => u.protocol === 'https:' && !u.port && !u.username && /^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/i.test(u.hostname) && !/\.(local|internal|localhost|test|workers\.dev)$/i.test(u.hostname);
 async function find(address) {
+  if (typeof address !== 'string' || address.length > 2000) throw new Error('address');
   let u = new URL(address), res;
   const signal = AbortSignal.timeout(6500);
   for (let hop = 0; ; hop++) {
     if (!allowed(u) || hop > 5) throw new Error('address');
     res = await fetch(u, { redirect: 'manual', signal, headers: { Accept: 'text/html,video/*;q=0.9', 'User-Agent': 'Mozilla/5.0 (compatible; Samecast link preview)' } });
     if (res.status < 300 || res.status > 399 || !res.headers.get('Location')) break;
+    res.body?.cancel().catch(() => {});
     u = new URL(res.headers.get('Location'), u);
   }
-  const type = res.headers.get('Content-Type') || '', files = new Set(), players = new Set(), tags = new Set(), frames = new Set(), embeds = new Set(), jsonBlocks = []; let title = '', name = '', json = '';
+  const type = res.headers.get('Content-Type') || '', page = res.ok && /html/i.test(type);
+  if (!page) res.body?.cancel().catch(() => {});  // a video would otherwise keep downloading
+  if (!res.ok) throw new Error('Lookup failed');
+  const files = new Set(), players = new Set(), tags = new Set(), frames = new Set(), embeds = new Set(), jsonBlocks = []; let title = '', name = '', json = '';
   const csp = /frame-ancestors([^;]*)/i.exec(res.headers.get('Content-Security-Policy') || '');
   const shown = res.ok && !res.headers.get('X-Frame-Options') && (!csp || /\s(\*|https:)(\s|$)/.test(csp[1]));
   const AD = /doubleclick|googlesyndication|googletagmanager|adservice|adnxs|adform|taboola|outbrain|amazon-adsystem|criteo|(^|[^a-z])(ads?|advert\w*|vast|pre-?roll|banner|sponsor\w*)([^a-z]|$)/i;
@@ -49,7 +54,7 @@ async function find(address) {
     else if (playerAddress(url)) { keep(players, url); keep(embeds, url); }
   };
   if (/^(video|audio)\/|mpegurl/i.test(type)) keep(files, u.href);
-  else if (res.ok && /html/i.test(type)) {
+  else if (page) {
     let size = 0;
     const part = new TransformStream({ transform(c, t) { size += c.byteLength; if (size > 1500000) t.terminate(); else t.enqueue(c); } });
     const rewriter = new HTMLRewriter();
@@ -82,12 +87,12 @@ async function find(address) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), code = /^\/r\/([a-z0-9]{12})$/.exec(url.pathname)?.[1];
-    const site = req.headers.get('Origin'), known = env.SITES.split(',').map(s => s.trim()).includes(site), ip = req.headers.get('CF-Connecting-IP') || '';
+    const site = req.headers.get('Origin'), known = env.SITES.split(',').map(s => s.trim()).includes(site), ip = network(req.headers.get('CF-Connecting-IP') || '');
     if (url.pathname === '/find') {
       if (!known) return new Response('Not allowed from this site', { status: 403 });
-      const headers = { 'Access-Control-Allow-Origin': site, Vary: 'Origin' };
+      const headers = { 'Access-Control-Allow-Origin': site, Vary: 'Origin', 'Cache-Control': 'no-store' };
       if (tooMany('find ' + ip, 30)) return new Response('Too many', { status: 429, headers });
-      try { return Response.json(await find(url.searchParams.get('url')), { headers }); } catch { return Response.json({ title: '', files: [], players: [], frames: [], embeds: [], shown: null }, { headers }); }
+      try { return Response.json(await find(url.searchParams.get('url')), { headers: { ...headers, 'Cache-Control': 'private, max-age=300' } }); } catch { return Response.json({ title: '', files: [], players: [], frames: [], embeds: [], shown: null }, { headers }); }
     }
     if (!code) return new Response('Samecast rooms', { status: url.pathname === '/' ? 200 : 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
@@ -104,6 +109,7 @@ export class Room extends DurableObject {
 
   constructor(ctx, env) {
     super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));  // answered without waking the room
     // Cloudflare may unload a quiet room while people stay connected
     const here = ctx.getWebSockets().map(w => w.deserializeAttachment() || {}).filter(a => a.key).sort((a, b) => a.at - b.at);
     for (const a of here) { if (a.as === 'host') { this.owner = a.key; this.removed = new Map(a.removed); } if (a.in || a.as === 'host') this.crew.add(a.key); }
