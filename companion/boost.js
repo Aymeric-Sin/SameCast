@@ -106,6 +106,66 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     setInterval(video.tick, 250);
     addEventListener('message', e => { const m = e.source === window.parent && e.origin === around && e.data && e.data.mvDo; if (m) video.act(m); });
   }
+  // Read only chapter labels and times exposed by the embedded player.
+  function embeddedChapters(id) {
+    const link = document.querySelector('.ytp-title-link[href],.ytp-youtube-button[href]');
+    let current;
+    try { current = link && new URL(link.href).searchParams.get('v'); } catch {}
+    if ((current || location.pathname.split('/')[2]) !== id) return [];
+    for (const track of document.querySelector('video')?.textTracks || []) {
+      if (track.kind === 'chapters' && track.cues?.length >= 3)
+        return Array.from(track.cues, cue => ({at:cue.startTime,title:cue.text}));
+    }
+    const rows=[];
+    for (const item of document.querySelectorAll('.ytp-chapter-menu-item,.ytp-chapter-list-item,ytd-macro-markers-list-item-renderer')) {
+      const stamp=item.querySelector('.ytp-chapter-menu-item-time,.ytp-chapter-list-item-time,#time')?.textContent?.trim();
+      const title=item.querySelector('.ytp-chapter-menu-item-title,.ytp-chapter-list-item-title,#title')?.textContent?.trim();
+      if (title && /^(?:\d+:)?\d{1,2}:[0-5]\d$/.test(stamp || '')) rows.push({at:stamp.split(':').reduce((n,v)=>60*n+Number(v),0),title});
+    }
+    if (rows.length >= 3) return rows;
+    // Some embeds include a JSON chapters array in the original page.
+    if (location.pathname !== '/embed/'+id) return [];
+    for (const script of document.scripts) {
+      if (script.src || !script.textContent.includes('"chapterRenderer"')) continue;
+      const text=script.textContent;
+      for (const m of text.matchAll(/"chapters"\s*:\s*(?=\[)/g)) {
+        const start=m.index+m[0].length;
+        let depth=0, quoted=false;
+        for(let i=start;i<Math.min(text.length,start+500000);i++){
+          const ch=text[i];
+          if(quoted && ch==='\\'){ i++; continue; }
+          if(ch==='"') quoted=!quoted;
+          if(quoted) continue;
+          if(ch==='[') depth++;
+          if(ch===']' && --depth===0){
+            try{
+              const entries=JSON.parse(text.slice(start,i+1));
+              if(entries.length>=3 && entries.every(x=>x?.chapterRenderer)) return entries.map(({chapterRenderer:r})=>({
+                at:Number(r.timeRangeStartMillis)/1000,title:r.title?.simpleText || r.title?.runs?.map(v=>v.text).join('')
+              }));
+            }catch{}
+            break;
+          }
+        }
+      }
+    }
+    return [];
+  }
+  if (location.hostname === 'www.youtube.com') {
+    let timer;
+    addEventListener('message',e=>{
+      const m=e.data?.mvChapters;
+      if(e.source!==window.parent || e.origin!==around || !m || !/^[\w-]{11}$/.test(m.id) || typeof m.request!=='string') return;
+      clearTimeout(timer);
+      let tries=0;
+      const read=()=>{
+        const rows=embeddedChapters(m.id);
+        if(rows.length>=3) window.parent.postMessage({mvChapterList:{id:m.id,request:m.request,rows}},around);
+        else if(++tries<4) timer=setTimeout(read,1500*tries);
+      };
+      read();
+    });
+  }
   const hello = () => window.parent.postMessage({ mvBoost: 'ready', mvEars: 1 }, around);
   hello(); addEventListener('load', hello);
 }
