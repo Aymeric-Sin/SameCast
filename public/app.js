@@ -121,7 +121,7 @@ async function mount(t) {
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
-  t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
+  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
   const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
   if (t.ask && !trusted.has(t.ask)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => { trust(t.ask); mount(t); };
@@ -457,12 +457,15 @@ function openSite(t) {
   else popup(t.ref, Math.min(1280, screen.availWidth - 80), Math.min(760, screen.availHeight - 80));
 }
 function card(t) {
-  const c = t.card ||= document.createElement('div'), on = t.far && Date.now() - (t.seen || 0) < 3000, p = document.createElement('p'), b = document.createElement('button'), h = document.createElement('b');
-  const quiet = t.joined === 'yes' && Date.now() - t.joinedAt > 8000, key = [t.label, on, bridge, t.moved, guest(), t.inside, t.far?.ad, t.joined, quiet].join(); if (t.cardKey === key) return c;
+  const c = t.card ||= document.createElement('div'), on = !!t.far, checking = on && Date.now() - t.seen > 6000;
+  const quiet = t.joined === 'yes' && Date.now() - t.joinedAt > 8000, key = [t.label, on, checking, bridge, t.moved, guest(), t.inside, t.far?.p, t.far?.ad, t.joined, quiet].join(); if (t.cardKey === key) return c;
+  const p = document.createElement('p'), b = document.createElement('button'), h = document.createElement('b');
   t.cardKey = key; c.className = 'site'; h.textContent = t.label; b.type = 'button'; b.className = 'main';
   b.textContent = t.moved ? 'Follow the host' : on ? 'Show its window' : 'Open original website'; b.onclick = () => openSite(t);
   p.textContent = t.moved ? 'The host moved to another page, like the next episode.'
+    : checking ? 'Checking whether the video is still connected…'
     : on && t.far.ad ? (guest() ? 'An ad is playing. You catch up with the others afterwards.' : 'An ad is playing. The others wait until it is over.')
+    : on && t.far.p ? 'Paused in its own window.'
     : on ? 'Playing in its own window. Pause and move it from here or there, everyone in the session follows the host.'
     : t.inside ? `A possible video frame on ${t.inside} needs permission. Stay on the original page, start the video, then click the Samecast extension button there again. Do not open the frame's site separately.`
     : t.joined === 'no' ? 'This page could not be connected. Click the Samecast button of your browser on it once more, and allow it when your browser asks.'
@@ -477,10 +480,10 @@ addEventListener('message', e => {
   if (m.k === 'offer') return offered(m);
   const t = tiles.find(t => t.kind === 'site' && t.sid === m.id); if (!t) return;
   if (m.k === 'joined' || m.k === 'refused') { t.joined = m.k === 'joined' ? 'yes' : 'no'; t.joinedAt = Date.now(); t.inside = ''; card(t); return; }
-  if (m.k === 'gone') { t.joined = ''; t.far = t.api = null; t.playing = false; card(t); clock(t); paint(); poke(); return; }
+  if (m.k === 'gone') return siteGone(t);
   if (m.k === 'inside') { t.inside = tidy(m.host, 60); card(t); return; }
   if (m.k !== 'state') return;
-  t.seen = Date.now(); const first = !t.api;
+  t.probe = 0; t.seen = Date.now(); const first = !t.api;
   driven(t, m.s, x => link({ k: 'do', id: t.sid, m: x }));
   const there = plainPath(m.url);
   if (there && guest()) { if (there === plainPath(t.ref)) t.moved = false; }
@@ -518,7 +521,14 @@ function offered(m) {
   link({ k: 'took', tab: m.tab, id: t.sid });
 }
 link({ k: 'hi' });  // the extension may have started first
-setInterval(() => { for (const t of tiles) if (t.kind === 'site') card(t); }, 1500);
+function siteGone(t) { t.joined = t.inside = ''; t.seen = t.probe = 0; t.far = t.main = t.cur = t.api = null; t.playing = false; card(t); clock(t); paint(); poke(); }
+setInterval(() => { for (const t of tiles) if (t.kind === 'site') {
+  // A silent window may only be slowed down by the browser, for example when it is covered and paused. Ask before giving up on it
+  const now = Date.now(), quiet = now - t.seen;
+  if (t.api && quiet > 6000 && !t.probe) { t.probe = now; link({ k: 'do', id: t.sid, m: { k: 'ask' } }); }
+  if (t.api && quiet > 8000 && now - t.probe > 1800) siteGone(t);
+  else card(t);
+} }, 1500);
 
 /* Staying close to live */
 // Every broadcast has its own normal delay. Learn the smallest one, then correct only when the player drifts past it
@@ -1175,7 +1185,8 @@ async function lineStart(taped0) {
     if (t.api.paused()) t.api.play();
     if (t.isLive && t.kind !== 'tw' && shown(t) - t.trim < e - 1.5 && edge(t) - t.trim - e < 8) { t.api.live(); jumped = true; }
   }
-  lineup = { e: isFinite(e) ? e : clockNow(), at: Date.now(), still: false, ref, grace: Date.now() + 3000 };
+  clearInterval(lineup?.timer);
+  lineup = { timer: setInterval(lineTick, 200), e: isFinite(e) ? e : clockNow(), at: Date.now(), still: false, ref, grace: Date.now() + 3000 };
   if (jumped && !ref) lineSettle();
   if (taped) toast('Twitch can only wait for the others in its recording, so this group plays about a minute and a half behind live.');
   lineShow(); poke();
@@ -1208,7 +1219,7 @@ async function lineLive() {
   lineSettle(); lineShow(); poke();
 }
 let lining = null;
-function lineStop() { if (!lineup) return; lineup = null; heardNote = ''; for (const t of tiles) if (t.lined) { t.lined = false; t.off = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } } lineShow(); }
+function lineStop() { if (!lineup) return; clearInterval(lineup.timer); lineup = null; heardNote = ''; for (const t of tiles) if (t.lined) { t.lined = false; t.off = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } } lineShow(); }
 function lineShift(by) {
   let to = eventNow() + by;
   for (const t of tiles) if (t.lined && t.isLive && t.epoch != null) to = Math.min(to, (t.kind === 'tw' ? clockNow() - 45 : t.epoch + t.api.where().end - (t.best || 4)) - t.trim);
@@ -1238,7 +1249,6 @@ function lineTick() {
     } catch {}
   }
 }
-setInterval(lineTick, 200);
 function nudge(t, d) {
   if (lineup?.ref === t) { for (const o of tiles) if (o.lined && o !== t) o.trim = +(o.trim - d).toFixed(2); }
   else t.trim = +((t.trim || 0) + d).toFixed(2);
@@ -1392,11 +1402,13 @@ class Link {
   put(m) { if (this.w?.readyState === 1) this.w.send(JSON.stringify(m)); }
   dial() {
     if (this.destroyed) return;
+    this.quiet = 0;
     let w, ok = false, over = false;
     try { w = this.w = new WebSocket(SET.rooms.replace(/^http/, 'ws').replace(/\/+$/, '') + '/r/' + this.code); } catch { return this.say('error', { type: 'network' }); }
     w.onopen = () => this.put({ t: 'in', as: this.as, key: KEY });
     w.onmessage = e => {
       if (this.w !== w || this.destroyed) return;
+      if (e.data === 'pong') { this.quiet = 0; return; }
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === 'ok') { ok = this.met = true; this.say('open'); }
       else if (m.t === 'taken') { over = true; this.say('error', { type: 'unavailable-id' }); }
@@ -1416,6 +1428,8 @@ class Link {
   drop(id) { const c = this.ends.get(id); if (c) { this.ends.delete(id); c.open = false; c.say('close'); } }
   connect() { const c = new End(this, 'host'); this.ends.set('host', c); setTimeout(() => c.say('open')); return c; }
   cast(d) { this.put({ t: 'm', to: '*', d }); }
+  // Shows that the connection still works while a host is alone and sends nothing else
+  ping() { if (this.w?.readyState !== 1) return; if (this.quiet > 2) { this.quiet = 0; this.w.close(); return; } this.quiet = (this.quiet || 0) + 1; this.w.send('ping'); }
   reconnect() { this.dial(); }
   destroy() { this.destroyed = true; try { this.w?.close(); } catch {} }
 }
@@ -1446,6 +1460,8 @@ const keepHost = n => keep({ code: n.code, name: n.name, log: n.log, since: n.si
 function begin(role, code, name, log = []) {
   if (net) close();
   net = { role, code, name, log, people: [], since: {}, conns: new Map(), wait: new Map(), rules: { lock: false, out: [] }, sent: '', beat: 0, tries: 0, up: false };
+  net.beatTimer = setInterval(beat, 200);
+  net.fineTimer = setInterval(sampleSession, 60);
   opt.chat = true; bring(SES);
   $('sLog').replaceChildren(); log.forEach(line);
   people(); changed(); status(role === 'host' ? 'Opening the session…' : 'Joining…');
@@ -1453,6 +1469,7 @@ function begin(role, code, name, log = []) {
 }
 function close() {
   const n = net; net = null; unread = 0;
+  clearInterval(n.beatTimer); clearInterval(n.fineTimer);
   clearTimeout(n.retry); clearTimeout(n.joinDeadline); try { n.peer?.destroy(); } catch {}
   for (const t of tiles) { t.sync = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } }
   beside.delete(SES); if (tab === SES) tab = null;
@@ -1522,7 +1539,7 @@ function greet(n, c) {
       if (n.since[id] || !out && !n.rules.lock && !c.near) return admit(n, w);
       for (const [k, x] of n.wait) if (x.id === id) { n.wait.delete(k); x.c.close(); }
       n.wait.set(c.peer, { ...w, out }); c.send({ k: 'hold', out });
-      if (!out) toast(`${w.name} wants to join.`, 'Let in', () => letIn(n, c.peer), 15000);
+      if (!out && Date.now() - (n.knock || 0) > 3000) { n.knock = Date.now(); toast(`${w.name} wants to join.`, 'Let in', () => letIn(n, c.peer), 15000); }
       people();
     } else if (g && m.k === 'chat') {
       const now = Date.now(), x = tidy(m.x, 500);
@@ -1566,7 +1583,7 @@ function letBack(n, o) {
   if (!back.length) { n.since[o.id] = Date.now(); toast(`${o.n} can join again with the invite link.`, 'Copy link', invite); }
   keepHost(n); people();
 }
-const all = m => { if (net.peer?.cast) return net.peer.cast(m); for (const g of net.conns.values()) try { g.c.send(m); } catch {} };
+const all = m => { if (!net.conns.size) return; if (net.peer?.cast) return net.peer.cast(m); for (const g of net.conns.values()) try { g.c.send(m); } catch {} };
 function tell(m) { net.log.push(m); net.log = net.log.slice(-200); line(m); all({ k: 'chat', m }); keepHost(net); }
 function people() {
   const n = net;
@@ -1603,6 +1620,7 @@ function people() {
   $('sGo').hidden = !(n.role === 'host' && n.conns.size);
 }
 function whereIs(t) {
+  if (t.kind === 'site' && !t.far?.p && Date.now() - t.seen > 8000) return null;
   const a = t.api;
   try {
     if (!t.playing || !a?.paused) return null;
@@ -1618,7 +1636,12 @@ function whereIs(t) {
 const state = () => ({ k: 'state', at: Date.now(), tiles: tiles.map(t => ({ i: t.sid, u: t.url, ...(t.page ? { page: t.page } : {}), s: whereIs(t) })) });
 const poke = () => { if (net?.role === 'host') [0, 60, 250].forEach(ms => setTimeout(() => net?.role === 'host' && publish(true), ms)); };
 function publish(now) {
-  const n = net, at = Date.now(), m = state();
+  const n = net, at = Date.now();
+  if (!n.conns.size && n.peer?.ping) {  // nobody to send to: let the server sleep
+    n.last = null; if (at - (n.pinged || 0) > 25000) { n.pinged = at; n.peer.ping(); }
+    return;
+  }
+  const m = state();
   const same = !now && n.last && n.last.m.tiles.length === m.tiles.length && m.tiles.every((x, i) => {
     const y = n.last.m.tiles[i], a = x.s, b = y.s;
     if (x.i !== y.i || x.u !== y.u || !a !== !b) return false;
@@ -1655,7 +1678,8 @@ async function join(code, name, log, again, since, crew) {
   n.lost = Date.now();
   const retry = () => {
     if (net !== n) return;
-    clearTimeout(n.retry); n.up = false;
+    if (n.retry) return;
+    n.up = false;
     const line = byStay(n.people), rank = n.people.length ? line.findIndex(p => p.id === MY) : 5;
     if (n.met && rank >= 0 && gone() > 9000 + rank * 9000) {
       const old = n.people.find(p => p.h)?.n;
@@ -1668,14 +1692,15 @@ async function join(code, name, log, again, since, crew) {
   };
   const dial = () => {
     if (net !== n) return;
+    n.retry = null; n.awaitingApproval = false;
     const last = n.peer; n.peer = n.conn = null; try { last?.destroy(); } catch {}  // detach first, or closing it counts as a new drop
     const p = n.peer = SET.rooms ? new Link(code, 'guest') : new Peer(PEER), old = () => net !== n || n.peer !== p;
-    n.heard = Date.now();
+    n.heard = Date.now(); n.asked = 0;
     p.on('open', () => {
       if (old()) return;
       const c = n.conn = p.connect('samecast-' + code, { reliable: true, serialization: 'json' });
       c.on('open', () => { if (old() || !c.open) return; n.reachedHost = true; clearTimeout(n.joinDeadline); c.send({ k: 'hello', id: ME, b: who, name, again: !!(n.met || again) }); n.rtt = Infinity; for (let i = 0; i < 6; i++) setTimeout(() => ping(n), i * 150); });
-      c.on('data', m => { if (!old() && m && typeof m === 'object') { n.heard = n.lost = Date.now(); hear(n, m); } });
+      c.on('data', m => { if (!old() && m && typeof m === 'object') { n.heard = n.lost = Date.now(); n.asked = 0; hear(n, m); } });
       c.on('close', () => { if (!old()) retry(); });
     });
     p.on('error', e => {
@@ -1701,11 +1726,11 @@ function hear(n, m) {
   if (m.k === 'hold') {
     if (m.out) n.held ||= n.met ? 'The host removed you from the session.' : 'The host has not let you in.'; else n.held = '';
     if (n.met && n.held) toast(n.held);
-    clearTimeout(n.retry); n.up = n.met = false; n.people = []; n.log = []; $('sLog').replaceChildren(); mirror([], Date.now()); people();
+    clearTimeout(n.retry); n.retry = null; n.awaitingApproval = true; n.up = n.met = false; n.people = []; n.log = []; $('sLog').replaceChildren(); mirror([], Date.now()); people();
     status(n.held ? n.held + ' Keep this page open: if they change their mind, you join automatically.' : 'Waiting for the host to let you in…');
     return;
   }
-  if (!n.up) { clearTimeout(n.retry); n.held = ''; n.up = n.met = true; status('You are a guest. The host picks the streams and controls pause and live. Your view, sound and quality are yours.'); }
+  if (!n.up) { clearTimeout(n.retry); n.retry = null; n.awaitingApproval = false; n.held = ''; n.up = n.met = true; status('You are a guest. The host picks the streams and controls pause and live. Your view, sound and quality are yours.'); }
   if (m.k === 'state' && Array.isArray(m.tiles)) mirror(m.tiles, typeof m.at === 'number' && n.skew != null ? Math.min(Date.now(), m.at - n.skew) : Date.now());
   else if (m.k === 'people' && Array.isArray(m.people)) { n.people = m.people.slice(0, ROOM + 1).map(p => ({ n: tidy(p?.n, 24), h: !!p?.h, id: tidy(p?.id, 40), j: +p?.j || 0 })); n.rules = rulesOf(m.rules); people(); }
   else if (m.k === 'log' && Array.isArray(m.log)) { n.log = notes(m.log); $('sLog').replaceChildren(); n.log.forEach(line); }
@@ -1811,10 +1836,22 @@ let beaten = 0;
 function beat() {
   if (Date.now() - beaten < 150) return; beaten = Date.now();
   if (net?.role === 'host') publish();
-  else if (guest()) { tiles.forEach(follow); if ((net.up || net.conn?.open) && Date.now() - net.heard > 8000) net.redial(); if (net.up && Date.now() - (net.pinged || 0) > 5000) { net.pinged = Date.now(); net.rtt *= 1.1; ping(net); } }
+  else if (guest()) {
+    tiles.forEach(follow);
+    if (net.retry) return;
+    // Hidden tabs may run this only once a minute, so silence alone proves nothing. Ask, and reconnect if no answer comes
+    const now = Date.now(), quiet = now - net.heard;
+    if ((net.up || net.conn?.open) && quiet > 6000) {
+      if (!net.asked) { net.asked = net.pinged = now; ping(net); }
+      else if (quiet > 8000 && now - net.asked > 1800) { net.asked = 0; return net.redial(); }
+      return;
+    }
+    if ((net.up || net.awaitingApproval) && Date.now() - (net.pinged || 0) > 5000) {
+      net.pinged = Date.now(); net.rtt *= 1.1; ping(net);
+    }
+  }
 }
-setInterval(beat, 200);
-setInterval(() => { if (net) for (const t of tiles) if (t.playing && t.api?.time) try { fine(t); } catch {} }, 60);
+function sampleSession() { if (net && (net.role !== 'host' || net.conns.size || lineup)) for (const t of tiles) if (t.playing && t.api?.time) try { fine(t); } catch {} }
 
 /* Messages */
 function face(el, name) {
@@ -1900,7 +1937,7 @@ function resumeHost() {
   let v = null; try { v = JSON.parse(sessionStorage.getItem('mv.host')); } catch {}
   if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since, null, null, v.rules);
 }
-addEventListener('pagehide', () => { const p = net?.peer; net = null; try { p?.destroy(); } catch {} });  // net first, or closing connections announces guests as leaving
+addEventListener('pagehide', () => { const p = net?.peer; clearInterval(net?.beatTimer); clearInterval(net?.fineTimer); net = null; try { p?.destroy(); } catch {} });  // net first, or closing connections announces guests as leaving
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 /* Who's live */
