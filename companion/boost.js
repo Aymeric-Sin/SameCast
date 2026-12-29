@@ -1,5 +1,5 @@
 // Runs inside embedded players. Raises volume past 100%, describes the sound so Samecast can line streams up, and moves players that take no commands themselves
-const SITES = ['https://samecast.pages.dev', 'http://localhost:8000'];  // the only pages it answers
+const SITES = ['https://samecast.pages.dev'];  // the only pages it answers
 const around = location.ancestorOrigins ? location.ancestorOrigins[0] : (() => { try { return new URL(document.referrer).origin; } catch { return ''; } })();
 if (window.parent === window.top && window !== window.top && SITES.includes(around)) {
   const made = new WeakMap();
@@ -42,19 +42,32 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     const x = e.source === window.parent && e.origin === around && e.data && e.data.mvBoost;
     if (Number.isFinite(x) && x >= 1) { gain = Math.min(3, x); apply(); }
   });
-  // 32 pitch bands, about 94 times a second. This cannot be turned back into sound
-  const N = 2048, HOP = 512, BANDS = 32, win = Float32Array.from({ length: N }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / N));
+  // Compute 32 pitch bands about 94 times a second while matching audio.
+  const N = 2048, HOP = 512, BANDS = 32;
+  // Allocate scratch space only when matching is requested. Each call is synchronous.
+  let scratch;
+  function makeScratch() {
+    const win = Float32Array.from({ length: N }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / N));
+    const cos = new Float64Array(N), sin = new Float64Array(N);
+    for (let len = 2; len <= N; len <<= 1) {
+      const half = len >> 1, a = -2 * Math.PI / len;
+      for (let k = 0; k < half; k++) { cos[half + k] = Math.cos(a * k); sin[half + k] = Math.sin(a * k); }
+    }
+    return { win, cos, sin, re: new Float32Array(N), im: new Float32Array(N), power: new Float32Array(N / 2) };
+  }
   function spectrum(x) {
-    const re = new Float32Array(N), im = new Float32Array(N);
+    const { win, cos, sin, re, im, power } = scratch ||= makeScratch();
+    im.fill(0);
     for (let i = 0, j = 0; i < N; i++) { re[j] = x[i] * win[i]; let m = N >> 1; while (m >= 1 && j & m) { j ^= m; m >>= 1; } j |= m; }
     for (let len = 2; len <= N; len <<= 1) {
-      const a = -2 * Math.PI / len, half = len >> 1;
+      const half = len >> 1;
       for (let k = 0; k < half; k++) {
-        const wr = Math.cos(a * k), wi = Math.sin(a * k);
+        const wr = cos[half + k], wi = sin[half + k];
         for (let i = k; i < N; i += len) { const j = i + half, tr = re[j] * wr - im[j] * wi, ti = re[j] * wi + im[j] * wr; re[j] = re[i] - tr; im[j] = im[i] - ti; re[i] += tr; im[i] += ti; }
       }
     }
-    return re.subarray(0, N / 2).map((r, i) => r * r + im[i] * im[i]);
+    for (let i = 0; i < power.length; i++) power[i] = re[i] * re[i] + im[i] * im[i];
+    return power;
   }
   let ear = null;
   async function listen(seconds, id) {
@@ -90,7 +103,7 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
   setInterval(() => { if (gain > 1) apply(); }, 1000);  // ads and quality changes can replace the video element
   if (!/(^|\.)(youtube|twitch)\.(com|tv)$/.test(location.hostname)) {
     const video = samecastVideo(s => window.parent.postMessage({ mvState: s }, around));
-    setInterval(video.send, 250);
+    setInterval(video.tick, 250);
     addEventListener('message', e => { const m = e.source === window.parent && e.origin === around && e.data && e.data.mvDo; if (m) video.act(m); });
   }
   const hello = () => window.parent.postMessage({ mvBoost: 'ready', mvEars: 1 }, around);
