@@ -53,6 +53,8 @@ npx serve -l 8000 public
 
 Then open http://localhost:8000.
 
+The extension only answers samecast.pages.dev. To use it with your own address, add that address to `SITES` in `companion/hub.js` and `companion/boost.js`, and to the `bridge.js` entry in `companion/manifest.json`.
+
 ## Setup
 
 Settings are in `public/config.js`. All are optional.
@@ -102,3 +104,20 @@ Removed the server switcher, alternate-source collection and automatic failover.
 ### Version 2.4.1 — companion connection statuses
 
 The toolbar badge now shows `...` while waiting for a video, `on` only when receiving recent non-ad video state, `!` when permission or injection needs attention, `ad` while a reported ad plays, and `?` when connection or detection timed out. A player disappearing resets the badge immediately when its frame can report the loss, or after six seconds of silence. Hover the extension icon for details. Switching a server on the original site may still require a second click to authorize its player; no new permissions are introduced in this update.
+
+### Version 2.5.2 — session and companion reliability
+
+- A solo host skips stream sampling when alignment is off and sends a connection check about every 25 seconds. Waiting guests still exchange heartbeats. A silent connection now gets a chance to reconnect.
+- The companion reports playback about twice a second and paused video about once a second. Play, pause and completed seeks report immediately on the selected video. A window that stays silent for six seconds is asked for its state, and disconnected if it does not answer. Browsers slow down hidden tabs, so silence alone is not enough.
+- The extension shares a single storage read on startup, skips writes for unrelated tabs and separates publishers on listed shared hosts.
+- Successful lookups allow five minutes of private browser caching. Failed upstream HTTP responses are excluded. IPv6 lookup counts share a /64 prefix within each running Worker instance.
+
+Deploy the rooms Worker first so it can answer the new connection checks. Then update the website and replace the unpacked companion files with the contents of the new download. Reload the extension and refresh existing tabs. The files under server/tests are optional for deployment. Run them with `node --test tests/*.test.js` from server using Node 22 or newer.
+
+### Version 2.5.3 — waking an idle player
+
+- The companion waits for a player report before forwarding queued controls. A fresh player still receives controls immediately. Pending controls expire after two seconds and clear when the tab navigates.
+- Samecast keeps the window button available during a connection check and distinguishes paused playback from a missing video.
+- A guest waking from a long timer delay sends one connection check. Recovery time depends on how often the browser schedules the tab.
+
+The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion and refresh the Samecast and player tabs.
