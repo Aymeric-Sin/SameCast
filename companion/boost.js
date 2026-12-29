@@ -127,7 +127,12 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     if (location.pathname !== '/embed/'+id) return [];
     for (const script of document.scripts) {
       if (script.src || !script.textContent.includes('"chapterRenderer"')) continue;
-      const text=script.textContent;
+      const rows=markerRows(script.textContent);
+      if (rows.length) return rows;
+    }
+    return [];
+  }
+  function markerRows(text) {
       for (const m of text.matchAll(/"chapters"\s*:\s*(?=\[)/g)) {
         const start=m.index+m[0].length;
         let depth=0, quoted=false;
@@ -148,8 +153,18 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
           }
         }
       }
-    }
     return [];
+  }
+  function watchChapters(html,id) {
+    const start=html.indexOf('ytInitialPlayerResponse =');
+    const data=html.indexOf('ytInitialData =');
+    if (start < 0) return {};
+    const player=html.slice(start,html.indexOf('</script>',start) < 0 ? undefined : html.indexOf('</script>',start));
+    const details=player.slice(player.indexOf('"videoDetails":'));
+    if (!details.includes('"videoId":"'+id+'"')) return {};
+    const match=details.match(/"shortDescription"\s*:\s*("(?:[^"\\]|\\.)*")/);
+    const description=match ? JSON.parse(match[1]).slice(0,6000) : '';
+    return {description,rows:data < 0 ? [] : markerRows(html.slice(data))};
   }
   if (location.hostname === 'www.youtube.com') {
     let timer;
@@ -157,6 +172,18 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
       const m=e.data?.mvChapters;
       if(e.source!==window.parent || e.origin!==around || !m || !/^[\w-]{11}$/.test(m.id) || typeof m.request!=='string') return;
       clearTimeout(timer);
+      if (m.lookup === true) {
+        const rows=embeddedChapters(m.id);
+        const send=result=>window.parent.postMessage({mvChapterList:{id:m.id,request:m.request,checked:true,...result}},around);
+        if (rows.length) return send({rows});
+        // User opened Chapters. Only request the currently embedded public video.
+        const titleLink=document.querySelector('.ytp-title-link[href]');
+        const current=titleLink && new URL(titleLink.href,location.href).searchParams.get('v');
+        if ((current || location.pathname.split('/')[2])!==m.id) return send({});
+        fetch('/watch?v='+m.id,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(8000)})
+          .then(r=>r.ok?r.text():'').then(html=>send(watchChapters(html,m.id))).catch(()=>send({}));
+        return;
+      }
       let tries=0;
       const read=()=>{
         const rows=embeddedChapters(m.id);
