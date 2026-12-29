@@ -177,7 +177,10 @@ async function mount(t) {
           stats: () => [y.getPlaybackQuality?.(), late(t)],
           stop: () => { try { y.destroy(); } catch {} }
         };
-        name(t, y.getVideoData?.()?.title); sound(t); paint();
+        const info = y.getVideoData?.() || {};
+        name(t, info.title); sound(t); paint();
+        if (t.kind !== 'ytlive' && !info.isLive && y.getDuration() > 0)
+          loadChapters(t,info.video_id || (t.kind === 'yt' ? t.ref : ''));
       },
       onStateChange(e) {
         if (!live()) return;
@@ -650,11 +653,14 @@ setInterval(uncover, 200);
 function clock(t) {
   const { time, gone, tog, now } = t.ui, bar = t.bar, move = canMove(t);
   put(time, 'hidden', !move);
+  if (t.isLive || !t.chapters) t.ui.chapter.hidden=true;
+  else if (!move && t.api?.where) chapterClock(t,t.api.where().pos);
   if (!move) return put(gone, 'hidden', true);
   let w, still; try { w = t.api.where(); still = t.api.paused(); } catch { return; }
   if (!t.isLive) {
     icon(tog, still ? 'play' : 'pause', still ? 'Resume' : 'Pause');
-    put(now, 'disabled', !t.chapters?.rows.length); if (!t.chapters?.rows.length) put(now, 'title', ''); now.classList.remove('on'); put(now, 'textContent', `${clockText(t.scrub ? +bar.value : w.pos)} / ${clockText(w.end)}${t.chapters?.rows.length ? ' ▾' : ''}`);
+    put(now,'disabled',true); put(now,'title',''); now.classList.remove('on');
+    put(now,'textContent',clockText(t.scrub ? +bar.value : w.pos)+' / '+clockText(w.end));
     put(gone, 'hidden', true); put(bar, 'disabled', false);
     chapterClock(t,t.scrub ? +bar.value : w.pos);
     return span(t, 0, w.end, w.pos, now.textContent);
@@ -795,18 +801,20 @@ function chapterData(id) {
   return chapterCache.get(id);
 }
 let chapterMenu = null;
+function chapterTrigger(t) { return t.ui.chapter || t.ui.now; }
 function closeChapters() {
   if (!chapterMenu) return;
-  chapterMenu.node.remove(); chapterMenu.tile.ui.now.removeAttribute('aria-expanded'); chapterMenu = null;
+  chapterMenu.node.remove(); chapterTrigger(chapterMenu.tile).removeAttribute('aria-expanded'); chapterMenu = null;
 }
 function resetChapters(t) {
   if (chapterMenu?.tile === t) closeChapters();
-  if (t.chapters?.rows.length) {
+  if (t.chapters && t.ui?.now) {
     t.bar.style.removeProperty('mask-image'); t.bar.removeAttribute('title');
-    t.ui.now.removeAttribute('aria-label'); t.ui.now.removeAttribute('aria-haspopup');
-    t.ui.now.style.removeProperty('cursor'); t.ui.now.title = '';
+    chapterTrigger(t).removeAttribute('aria-label'); chapterTrigger(t).removeAttribute('aria-haspopup');
+    chapterTrigger(t).style.removeProperty('cursor'); chapterTrigger(t).title = '';
     t.el.querySelector('.strip b').textContent = tileLabel(t);
   }
+  if (t.ui?.chapter) t.ui.chapter.hidden=true;
   t.chapters = null;
 }
 function askChapters(t) {
@@ -820,18 +828,26 @@ function acceptChapters(t,c,rows) {
   c.rows = chapterRows(rows,end);
   if (!c.rows.length) return;
   c.apiRows = null;
+  const reopen = chapterMenu?.tile === t && !chapterMenu.buttons.length;
+  if (reopen) closeChapters();
   const gaps = c.rows.slice(1).map(r => {
     const x = (r.at/end*100).toFixed(4)+'%';
     return '#000 calc('+x+' - 1px), transparent calc('+x+' - 1px) calc('+x+' + 1px), #000 calc('+x+' + 1px)';
   });
   t.bar.style.maskImage = 'linear-gradient(to right,#000,'+gaps.join(',')+',#000)';
-  t.ui.now.setAttribute('aria-haspopup','dialog'); t.ui.now.style.cursor='pointer'; clock(t);
+  chapterTrigger(t).setAttribute('aria-haspopup','dialog'); chapterTrigger(t).style.cursor='pointer'; clock(t);
+  if (reopen) showChapters(t);
 }
 function loadChapters(t,id) {
   if (t.isLive || !/^[\w-]{11}$/.test(id || '')) return resetChapters(t);
   if (t.chapters?.id === id) return;
   resetChapters(t);
   const c = t.chapters = {id,request:Math.random().toString(36).slice(2),rows:[]};
+  if (t.ui?.now) {
+    chapterTrigger(t).setAttribute('aria-haspopup','dialog'); chapterTrigger(t).style.cursor='pointer';
+    chapterTrigger(t).setAttribute('aria-label','Chapters'); chapterTrigger(t).title='Chapters';
+    clock(t);
+  }
   chapterData(id).then(rows => {
     if (t.chapters !== c || !tiles.includes(t)) return;
     c.apiRows = rows;
@@ -844,10 +860,18 @@ addEventListener('message', e => {
   if (!m || e.origin !== 'https://www.youtube.com') return;
   if (!e.source) return;
   const t = tiles.find(o => o.chapters?.fallback && inner(o) === e.source), c = t?.chapters;
-  if (c && m.request === c.request && m.id === c.id) acceptChapters(t,c,m.rows);
+  if (!c || m.request !== c.request || m.id !== c.id) return;
+  const rows = Array.isArray(m.rows) && m.rows.length ? m.rows : parseChapters(typeof m.description === 'string' ? m.description.slice(0,6000) : '',Infinity);
+  acceptChapters(t,c,rows);
+  if (m.checked && !c.rows.length && chapterMenu?.tile === t && chapterMenu.status)
+    chapterMenu.status.textContent='No usable chapter list returned. Paste the timestamps below.';
 });
 function chapterClock(t,pos) {
   const c = t.chapters;
+  if (t.ui.chapter) {
+    put(t.ui.chapter,'hidden',!c || guest());
+    if(c) put(t.ui.chapter,'textContent', t.r?.[2]<620 ? '☷' : 'Chapters ▾');
+  }
   if (!c) return;
   if (!c.rows.length && c.apiRows?.length && t.api.where().end > 0) {
     const rows = c.apiRows; c.apiRows = null; acceptChapters(t,c,rows);
@@ -855,10 +879,10 @@ function chapterClock(t,pos) {
   if (!c.rows.length) return;
   const i = chapterIndex(c.rows,pos), title = c.rows[i].title;
   put(t.el.querySelector('.strip b'),'textContent',title+' · '+tileLabel(t));
-  put(t.ui.now,'title','Chapters · '+title+'  [ / ]');
+  put(chapterTrigger(t),'title','Chapters · '+title+'  [ / ]');
   put(t.bar,'title',title);
   const label = 'Chapters, '+title+', '+t.ui.now.textContent;
-  if (t.ui.now.getAttribute('aria-label') !== label) t.ui.now.setAttribute('aria-label',label);
+  if (chapterTrigger(t).getAttribute('aria-label') !== label) chapterTrigger(t).setAttribute('aria-label',label);
   if (chapterMenu?.tile === t && chapterMenu.index !== i) {
     chapterMenu.index = i;
     chapterMenu.buttons.forEach((b,j)=>{ b.style.background=j===i?'#504c82':'transparent'; b.setAttribute('aria-current',String(i===j)); });
@@ -866,8 +890,8 @@ function chapterClock(t,pos) {
 }
 function showChapters(t) {
   const open = chapterMenu?.tile === t; closeChapters();
-  if (open || !t.chapters?.rows.length) return;
-  const node = document.createElement('section'), r = t.ui.now.getBoundingClientRect();
+  if (open || !t.chapters) return;
+  const node = document.createElement('section'), r = chapterTrigger(t).getBoundingClientRect();
   node.id='scChapters'; node.setAttribute('role','dialog'); node.setAttribute('aria-label','Video chapters');
   node.style.cssText='position:fixed;z-index:9999;box-sizing:border-box;width:min(350px,94vw);max-height:min(390px,60vh);overflow:auto;padding:8px;background:#292a3c;color:white;border:1px solid #535569;border-radius:12px;box-shadow:0 8px 32px #0005';
   const buttons = t.chapters.rows.map(row=>{
@@ -875,26 +899,48 @@ function showChapters(t) {
     b.style.cssText='display:flex;gap:12px;align-items:baseline;width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;justify-content:flex-start;height:auto;padding:10px;color:inherit;border:none;border-radius:7px;cursor:pointer';
     const stamp=document.createElement('span'); stamp.style.cssText='color:#c3c8ff;font-variant-numeric:tabular-nums;flex:none';
     stamp.textContent=clockText(row.at); b.append(stamp,document.createTextNode(row.title));
-    b.onclick=()=>{closeChapters(); t.ui.now.focus(); seek(t,row.at);};
+    b.onclick=()=>{closeChapters(); chapterTrigger(t).focus();
+      if (t.playing !== false) seek(t,row.at);
+      else if (!locked() && t.api?.seek) { t.api.seek(row.at); poke(); }};
     node.append(b); return b;
   });
+  let status, input;
+  if (!buttons.length) {
+    const c=t.chapters;
+    status=document.createElement('p'); status.style.cssText='margin:5px 5px 10px;font-size:14px;line-height:1.45';
+    status.textContent=t.boost ? 'Checking YouTube for chapters…' : 'Paste timestamps from the description or install the updated companion to look them up.';
+    input=document.createElement('textarea'); input.placeholder='0:00 Introduction\n1:00 Main topic\n2:00 Summary'; input.setAttribute('aria-label','Chapter timestamps');
+    input.style.cssText='display:block;box-sizing:border-box;width:100%;height:90px;padding:8px;border-radius:6px;color:white;background:#1e1e2c;font:14px monospace';
+    const apply=document.createElement('button'); apply.type='button'; apply.textContent='Use timestamps'; apply.className='main'; apply.style.marginTop='8px';
+    apply.onclick=()=>{
+      const rows=parseChapters(input.value,t.api.where().end);
+      if (!rows.length) { status.textContent='Start at 0:00 and include at least three titles, each at least 10 seconds apart.'; return; }
+      acceptChapters(t,c,rows);
+    };
+    node.append(status,input,apply);
+    if (t.boost) {
+      c.fallback=true;
+      whisper(t,{mvChapters:{id:c.id,request:c.request,lookup:true}});
+      setTimeout(()=>{if (chapterMenu?.node===node && status.textContent.startsWith('Checking')) status.textContent='Update the companion to 2.5.8 or paste timestamps below.';},10000);
+    }
+  }
   (document.fullscreenElement || document.body).append(node);
   node.style.left=Math.max(4,Math.min(r.right-node.offsetWidth,innerWidth-node.offsetWidth-5))+'px';
   node.style.top=Math.max(4,r.bottom+node.offsetHeight+6<innerHeight?r.bottom+5:r.top-node.offsetHeight-5)+'px';
-  chapterMenu={tile:t,node,buttons}; t.ui.now.setAttribute('aria-expanded','true');
+  chapterMenu={tile:t,node,buttons,status}; chapterTrigger(t).setAttribute('aria-expanded','true');
   chapterClock(t,t.api.where().pos);
-  const active=buttons[chapterMenu.index]; active.focus({preventScroll:true}); node.scrollTop=active.offsetTop-node.clientHeight/2;
+  const active=buttons[chapterMenu.index] || input; active.focus({preventScroll:true}); node.scrollTop=active.offsetTop-node.clientHeight/2;
   node.onkeydown=e=>{
-    if (e.key==='Escape') { closeChapters(); t.ui.now.focus(); }
-    else if (['ArrowUp','ArrowDown'].includes(e.key)) {
+    if (e.key==='Escape') { closeChapters(); chapterTrigger(t).focus(); }
+    else if (buttons.length && ['ArrowUp','ArrowDown'].includes(e.key)) {
       e.preventDefault(); buttons[buttons.indexOf(e.target)+(e.key==='ArrowDown'?1:-1)]?.focus();
     }
     e.stopPropagation();
   };
-  node.onfocusout=e=>{if(e.relatedTarget && !node.contains(e.relatedTarget) && e.relatedTarget!==t.ui.now) closeChapters();};
+  node.onfocusout=e=>{if(e.relatedTarget && !node.contains(e.relatedTarget) && e.relatedTarget!==chapterTrigger(t)) closeChapters();};
 }
 addEventListener('pointerdown',e=>{
-  if (chapterMenu && !chapterMenu.node.contains(e.target) && !chapterMenu.tile.ui.now.contains(e.target)) closeChapters();
+  if (chapterMenu && !chapterMenu.node.contains(e.target) && !chapterTrigger(chapterMenu.tile).contains(e.target)) closeChapters();
 });
 addEventListener('resize',closeChapters);
 
@@ -981,7 +1027,7 @@ function make(info) {
   const key = (k, icon, cls = '') => `<button type="button" data-k="${k}" class="${cls}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[icon]}</svg></button>`;
   el.innerHTML = `<div class="fit"></div><div class="strip" draggable="true"><b></b><button type="button" data-k="original" hidden aria-label="Open original website"><svg viewBox="0 0 24 24" aria-hidden="true">${I.out}</svg></button><pre class="stats" hidden></pre>
     <div class="time" hidden><button type="button" class="tog q"></button><button type="button" class="b30 q" title="Back 30 seconds">-30</button><button type="button" class="b10 q" title="Back 10 seconds">-10</button><input class="q" type="range" step="1" aria-label="Position in the stream"><button type="button" class="fwd q" title="Forward 10 seconds">+10</button><button type="button" class="now"></button></div>
-    <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q"></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}${key('mute', 'on')}</div>`;
+    <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q"></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}<button type="button" class="chapter" hidden>Chapters ▾</button>${key('mute', 'on')}</div>`;
   { const n = document.createElement('div'); n.className = 'note'; n.hidden = true; if (t.kind.startsWith('tw')) el.querySelector('b').after(n); else el.append(n); }  // a note over the player would pause Twitch
   t.fit = el.querySelector('.fit'); t.noteEl = el.querySelector('.note'); t.range = el.querySelector('.vol');
   t.k = Object.fromEntries([...el.querySelectorAll('[data-k]')].map(b => [b.dataset.k, b]));
@@ -995,11 +1041,12 @@ function make(info) {
   t.bar = bar;
   q('.tog').onclick = () => toggle(t);
   q('.b30').onclick = () => skip(t, -30); q('.b10').onclick = () => skip(t, -10); q('.fwd').onclick = () => skip(t, 10);
-  q('.now').onclick = () => t.isLive ? goLive(t) : showChapters(t);
+  q('.now').onclick = () => goLive(t);
+  q('.chapter').onclick = () => showChapters(t);
   bar.oninput = () => { t.scrub = true; clock(t); };
   bar.onchange = () => { t.scrub = false; seek(t, +bar.value); };
   const strip = t.strip = el.querySelector('.strip');
-  t.ui = { time: q('.time'), gone: q('.gone'), tog: q('.tog'), now: q('.now') };
+  t.ui = { time: q('.time'), gone: q('.gone'), tog: q('.tog'), now: q('.now'), chapter:q('.chapter') };
   // The path is fixed when the click starts. A button's icon may be replaced before the click gets here
   strip.onclick = e => { if (t !== focus && !e.composedPath().some(x => x.matches?.('button,input,a'))) setFocus(t); };
   for (const x of [t.range, bar]) { x.onpointerdown = () => { strip.draggable = false; }; x.onpointerup = x.onpointercancel = () => { strip.draggable = true; }; }
@@ -2452,7 +2499,7 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu').hidden) 
 $('add').onsubmit = e => { e.preventDefault(); if (add($('url').value)) { $('url').value = ''; $('url').blur(); } };
 addEventListener('paste', e => {
   const s = e.clipboardData?.getData('text') || '';
-  if (/https?:\/\//.test(s) && !(/^(url|hUrl)$/.test(e.target.id) && e.target.value) && !e.target.closest?.('dialog,#opts,#ses')) { e.preventDefault(); add(s); }
+  if (/https?:\/\//.test(s) && !(/^(url|hUrl)$/.test(e.target.id) && e.target.value) && !e.target.closest?.('dialog,#opts,#ses,#scChapters')) { e.preventDefault(); add(s); }
 });
 addEventListener('dragover', e => { if (!drag) e.preventDefault(); });
 addEventListener('drop', e => { if (drag) return; e.preventDefault(); if (e.dataTransfer.files.length) { addFiles([...e.dataTransfer.files]); return; } const s = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text'); if (/^https?:/.test(s)) add(s); });
