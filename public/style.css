@@ -54,7 +54,7 @@ main{flex:1;display:flex;min-height:0}
 .strip b{flex:0 1 auto;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:15px}
 .strip:has(.time:not([hidden])) b{max-width:24%}.guest .strip b,.tile:not(:hover,:focus-within) .strip b{max-width:none}
 .strip :focus-visible{outline-offset:-2px}.strip button{height:32px;min-width:32px;padding:0 6px;flex:none;display:grid;place-items:center;background:none;font-size:14px;font-variant-numeric:tabular-nums;border-radius:7px}
-.strip button:hover{background:var(--line)}.strip button:disabled{opacity:1}.strip svg{width:19px;height:19px}
+.strip button:hover{background:var(--line)}.strip button:disabled{opacity:1}.strip input:disabled{pointer-events:none}.strip svg{width:19px;height:19px}
 .time{flex:1 1 60%;display:flex;align-items:center;gap:2px}.time input{flex:1;margin:0 6px}.time .now{margin-left:auto}
 .strip input{--fill:linear-gradient(90deg,var(--ink) calc(var(--p,0)*1%),color-mix(in oklab,var(--ink) 30%,transparent) 0);appearance:none;-webkit-appearance:none;height:32px;min-width:0;background:none;cursor:pointer}
 .strip input::-webkit-slider-runnable-track{height:9px;border-radius:5px;background:var(--fill)}
@@ -113,7 +113,7 @@ main{flex:1;display:flex;min-height:0}
 @media(max-width:800px) and (orientation:portrait),(max-height:500px){#sTop{padding:0 12px 8px;gap:6px;max-height:60%;overflow:auto;flex:none}#sTop ul{max-height:none;overflow:visible}#sLog{min-height:0}}
 
 #menu{position:fixed;inset:52px 12px auto auto;margin:0;border:0;padding:6px;border-radius:12px;background:var(--panel);color:var(--ink);box-shadow:0 12px 50px #0006;min-width:230px}
-#menu{display:grid;z-index:40}#menu button{display:flex;align-items:center;justify-content:flex-start;padding:0 12px;height:40px;gap:12px;background:none}#menu button:hover{background:var(--field)}
+#menu{display:grid;z-index:40}.tw #menu{box-shadow:none;border:1px solid var(--line)}#menu button{display:flex;align-items:center;justify-content:flex-start;padding:0 12px;height:40px;gap:12px;background:none}#menu button:hover{background:var(--field)}
 #opts>div{position:fixed;right:12px;top:54px;bottom:12px;width:min(370px,calc(100vw - 24px));background:var(--panel);border-radius:14px;padding:20px;overflow:auto;z-index:30;box-shadow:0 12px 50px #0006}
 #opts section{display:grid;gap:14px;padding-bottom:22px;margin-bottom:20px;border-bottom:1px solid var(--line)}#opts section:last-child{border:0;margin:0;padding:0}
 #opts h2{font-size:17px;font-weight:600;margin:0}#opts label.c{display:flex;gap:11px;align-items:start}#opts label.c input{flex:none;width:17px;height:17px;margin:2px 0 0}#opts small{display:block;margin-top:2px}
