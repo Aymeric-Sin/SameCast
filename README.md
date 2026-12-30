@@ -167,6 +167,115 @@ The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion
 - Separate local file selections with identical metadata require confirmation when restored without their original file objects.
 - Divider drags process the latest pointer position once per frame and save the final position on release.
 
+### Version 2.6.20
+
+- Watch Together keeps admitted guests eligible when a shared outage closes both sockets before the guest disconnect is processed.
+- If a guest's connection fails abruptly just before the host drops, the Worker waits for another message from that host before treating it as an isolated departure. Normal departures and approval requirements stay in place.
+
+From 2.6.19 only server/rooms.js changes at runtime. From 2.6.6 deploy the updated samecast-rooms Worker first, then replace public/app.js, public/index.html and public/style.css. Refresh older tabs so hosts send original join times. The companion is unchanged.
+
+### Version 2.6.19
+
+- A guest who lost the network together with the host can still take over after more than a minute. In 2.6.18, the rooms Worker deleted that guest's right, so a room kept open by someone waiting for approval could stay without a host. Guests who have been away for a minute now wait behind the others instead.
+
+Only server/rooms.js changed since 2.6.18. The site and the companion are the same as in 2.6.17.
+
+### Version 2.6.18
+
+- Watch Together tracks each missing guest separately. Another guest leaving no longer extends an earlier absence.
+- Before selecting a new host, the Worker checks for expired absences even if the outgoing host stopped sending messages just before cleanup. Guests reconnecting during the current outage keep their place until a host can readmit them.
+
+From 2.6.17 only server/rooms.js changes at runtime. From 2.6.6 deploy the updated samecast-rooms Worker first, then replace public/app.js, public/index.html and public/style.css. Refresh old tabs so hosts send the original joining times on reconnect. The companion is unchanged.
+
+### Version 2.6.17
+
+- Guests who leave while the host is away no longer delay later takeovers. The rooms Worker forgets anyone who has not come back a minute after a silence or a change of host.
+
+Only server/rooms.js changed since 2.6.16. The site and the companion are the same.
+
+### Version 2.6.16
+
+- Watch Together keeps the original joining order when a guest reconnects. The host sends the join time on admission and the rooms Worker retains it with the connection.
+- Former hosts who leave no longer delay later handoffs. A former host who stays in the room keeps their place after readmission.
+
+From 2.6.15, deploy server/rooms.js to the existing samecast-rooms Worker and update public/app.js. From 2.6.6, also update public/index.html and public/style.css. The companion is unchanged. The Worker accepts older clients, so deploy it first.
+
+### Version 2.6.15
+
+- When the host's computer sleeps or loses its network, the guest who has been there longest takes over. Before, the session server refused every guest that had reconnected while looking for the host, so nobody could. The old host joins as a guest when it comes back.
+- Approving a site once plays everything the host added from that site. In 2.6.14, each player had to be approved separately.
+
+public/app.js and server/rooms.js changed since 2.6.14. The companion is the same as in 2.6.6.
+
+### Version 2.6.14
+
+- Watch Together retries a stalled reconnect when the replacement connection never receives a room acknowledgement. A slow handshake alone does not trigger host promotion.
+- Guests can approve new direct media and embed sources on their own tiles. Each prompt stays available when several links arrive together.
+- Restoring a removed player clears its old line-up state, so Resume All includes a restored video paused near its end.
+- Local files with long international names open normally. An emoji split by the name limit no longer interrupts a batch of files.
+
+From 2.6.6, update public/app.js, public/index.html and public/style.css. From 2.6.13, only public/app.js changes at runtime. The companion and rooms Worker are unchanged.
+
+### Version 2.6.13
+
+- "Resume all" restarts a finished line-up also after skipping past the end of a Twitch recording whose reported length is slightly off.
+
+Only public/app.js changed since 2.6.12. The companion and the rooms Worker are the same as in 2.6.6.
+
+### Version 2.6.12
+
+- Choosing a moment in the last second of a finished clip brings it back into the line-up. Background timing corrections still leave a finished clip alone.
+- A finished recording's button shows what it does to the group. Resume All ignores tiles that have no playback controls or are still loading.
+- Pausing and resuming the group leaves early finishers at the end. A Twitch recording clears its previous end signal on a paused seek.
+
+From 2.6.6, update public/app.js, public/index.html and public/style.css. From 2.6.11, only public/app.js changes at runtime. The companion and rooms Worker stay unchanged.
+
+### Version 2.6.11
+
+- In a line-up, a video that ended stays at its end. In 2.6.10, it was sent back to its last instant every few seconds.
+- A video that ends a moment before the others in its line-up, or before the host in a session, is no longer replayed for a fraction of a second.
+- A line-up of Twitch recordings goes on when the shortest one ends, also when Twitch reports its length slightly wrong. Twitch's own end signal is used now.
+
+Only public/app.js changed since 2.6.10. The companion and the rooms Worker are the same as in 2.6.6.
+
+### Version 2.6.10
+
+- Scrubbing or choosing a chapter on an ended recording seeks to the selected time. The skip buttons still move the group by the requested number of seconds.
+- Resume All restarts a finished line-up at its first shared moment. Pausing just before the end no longer counts as finishing a local or YouTube video.
+- A live stream can continue past a recording's end. When seeking past the end of a short Twitch recording, a longer recording leads the group.
+- Guests seek directly to the host's position after playback ends. A finished YouTube host reports a stopped clock, and a paused rewind keeps the guest paused.
+
+From 2.6.6, update public/app.js, public/index.html and public/style.css. From 2.6.9, only public/app.js changes at runtime. The companion and rooms Worker are unchanged.
+
+### Version 2.6.9
+
+- In a session, guests come back when the host rewinds after a video has ended. Before, they stayed frozen on its last frame.
+- A line-up goes on when its shortest video ends. That video waits at its end and joins again after a rewind. This replaces the 2.6.8 limit, which could move the whole group back to the end of the shortest video.
+- "Resume all" works again when one of the videos has ended, and does not replay that video.
+- The L key, removed in an earlier version, is no longer listed in Settings.
+
+Only the site changed. The companion and the rooms Worker are the same as in 2.6.6.
+
+### Version 2.6.8
+
+- Mute All stays in effect when switching focus, returning to the grid or turning off automatic muting.
+- Line Up limits seeks to the shared playback window. Rewinding works immediately after seeking past the shortest recording. If the windows do not overlap, Line Up stops and explains why.
+- Settings and open dialogs keep keyboard shortcuts from switching players, pausing or seeking in the background.
+- The companion status updates on connection, installation help includes Firefox and a chapter timeout offers a retry.
+
+From 2.6.6, replace public/app.js and public/style.css. From 2.6.7, only public/app.js changes at runtime. The companion and rooms Worker stay unchanged.
+
+### Version 2.6.7
+
+- The large stream no longer sometimes ends up muted. A player's old mute state could be read back just after a change and undo it.
+- Opening the menu no longer pauses Twitch streams it does not cover, and a Twitch stream that was covered starts again when the cover closes.
+- Clicking the middle of a small Twitch stream's bar makes it large, also without a Twitch connection.
+- A mixed line-up sent back further than one of its videos goes stops at the first moment they share, instead of restarting that video over and over.
+- Lining up Twitch lives without a Twitch connection keeps the chosen streams and shows the Connect button.
+- "Reopen your last streams" always offers the latest ones, Escape closes the settings, and messages say Settings instead of Options.
+
+Only the site changed. The companion and the rooms Worker are the same as in 2.6.6.
+
 ### Version 2.6.6
 
 - In Firefox, a quick drag of the divider no longer swaps the large and small videos, which also made them blink.
