@@ -104,15 +104,18 @@ export default {
 
 export class Room extends DurableObject {
   heard = new WeakMap(); budget = new WeakMap(); removed = new Map();  // guest id: network. Newcomers from there are pointed out to the host
-  crew = new Set();  // keys of everyone the host let in, longest-staying first
-  owner = null; next = null; gone = 0;
+  crew = new Map();  // admitted key to original joining time
+  owner = null; previousOwner = null; next = null; gone = 0;
+  away = new Map();  // admitted guests temporarily disconnected, in order of departure
+
+  interrupted = new Set();  // abrupt guest losses since the last host message
 
   constructor(ctx, env) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));  // answered without waking the room
     // Cloudflare may unload a quiet room while people stay connected
     const here = ctx.getWebSockets().map(w => w.deserializeAttachment() || {}).filter(a => a.key).sort((a, b) => a.at - b.at);
-    for (const a of here) { if (a.as === 'host') { this.owner = a.key; this.removed = new Map(a.removed); } if (a.in || a.as === 'host') this.crew.add(a.key); }
+    for (const a of here) { if (a.as === 'host') { this.owner = a.key; this.removed = new Map(a.removed); } if (a.in || a.as === 'host') this.crew.set(a.key, a.joined ?? a.at); }
   }
   async fetch(req) {
     const ip = network(req.headers.get('CF-Connecting-IP') || ''), all = this.ctx.getWebSockets();
@@ -135,10 +138,25 @@ export class Room extends DurableObject {
     b.left = Math.min(l.burst, b.left + (now - b.at) / 1000 * l.rate) - 1; b.at = now; this.budget.set(w, b);
     return size <= l.size && b.left > 0;
   }
+  markAway(key) {
+    if (this.crew.has(key) && !this.away.has(key)) this.away.set(key, Date.now());
+    if (this.away.size > 200) this.forget(this.away.keys().next().value);
+  }
+  forget(key) {
+    this.interrupted.delete(key);
+    this.away.delete(key);
+    this.crew.delete(key);
+  }
   // The previous host may always return, and so may the person it named. Others only after a wait, in order of arrival
   mayHost(key, since) {
     if (!this.owner || key === this.owner || key === this.next) return true;
-    const rank = [...this.crew].filter(k => k !== this.owner).indexOf(key);
+    // Guests who left before this outage and stayed away for a minute wait behind the others. They keep their
+    // right: they may be the only ones to come back. A later departure does not restart anyone's minute
+    const cutoff = Math.min(since, Date.now() - 60000), late = k => this.away.get(k) < cutoff ? 1 : 0;
+    const rank = [...this.crew]
+      .filter(([k]) => k !== this.owner && k !== this.previousOwner)
+      .sort((a, b) => late(a[0]) - late(b[0]) || a[1] - b[1])
+      .findIndex(([k]) => k === key);
     return rank >= 0 && Date.now() - since > HOST_SILENT * (rank + 1);
   }
   webSocketMessage(w, raw) {
@@ -149,6 +167,9 @@ export class Room extends DurableObject {
     this.heard.set(w, Date.now());
     if (!me.as) return this.enter(w, m, me);
     if (me.as === 'guest') { if (m.t === 'm') this.send(this.host(), { t: 'm', f: me.id, d: m.d }); return; }
+    // A message from the same host confirms that only the guest dropped.
+    // Rejoining guests go through normal admission again.
+    if (this.interrupted.size) for (const key of this.interrupted) this.forget(key);
     // From the host. m: message to one guest or all (*), in: let a guest in, next: name the next host, shut: close a guest, out: send a guest back to waiting, free: forget a removal
     if (m.t === 'free') { this.removed.delete(m.to); this.saveRemoved(w); return; }
     const text = m.t === 'm' ? JSON.stringify({ t: 'm', d: m.d }) : null;
@@ -156,11 +177,18 @@ export class Room extends DurableObject {
       const a = g.deserializeAttachment();
       if (m.to === '*' ? !a.in || !text : a.id !== m.to) continue;
       if (text) try { g.send(text); } catch {}
-      else if (m.t === 'in') { g.serializeAttachment({ ...a, in: 1 }); this.crew.add(a.key); }
+      else if (m.t === 'in') {
+        // Use the same order as the host's participant list after reconnects.
+        const joined = Number.isFinite(m.joined) ? m.joined : this.crew.get(a.key) ?? a.at;
+        g.serializeAttachment({ ...a, in: 1, joined });
+        if (this.previousOwner === a.key) this.previousOwner = null;
+        this.away.delete(a.key);
+        this.crew.set(a.key, joined);
+      }
       else if (m.t === 'next' && a.in) this.next = a.key;
       else if (m.t === 'shut') this.end(g, 'closed');
       else if (m.t === 'out') {
-        g.serializeAttachment({ ...a, in: 0 }); this.crew.delete(a.key); if (this.next === a.key) this.next = null;
+        g.serializeAttachment({ ...a, in: 0 }); this.forget(a.key); if (this.next === a.key) this.next = null;
         this.removed.set(a.id, a.ip); if (this.removed.size > 100) this.removed.delete(this.removed.keys().next().value);
         this.saveRemoved(w);
       }
@@ -174,23 +202,42 @@ export class Room extends DurableObject {
       if (old && seen == null) this.heard.set(old, at);
       if (old ? !same && !(seen != null && at - seen > HOST_SILENT && this.mayHost(key, seen)) : !this.mayHost(key, this.gone)) { this.send(w, { t: 'taken' }); return this.end(w, 'taken'); }
       if (old) { this.left(old); this.end(old, 'replaced'); }
-      this.owner = key; this.next = null; this.crew.add(key);
+      // A host who hands over and stays rejoins as a guest. Keep their place
+      // until admission, without delaying anyone if they have left for good.
+      if (this.owner !== key) {
+        if (this.previousOwner) this.forget(this.previousOwner);
+        this.previousOwner = this.owner;
+      }
+      // Only a reply from the original host confirms an isolated guest loss.
+      this.interrupted.clear();
+      this.away.delete(key);
+      this.owner = key; this.next = null; this.crew.set(key, this.crew.get(key) ?? at);
+      for (const k of this.crew.keys()) if (k !== key) this.markAway(k);
       w.serializeAttachment({ ...me, as: 'host', key, at }); this.saveRemoved(w); return this.send(w, { t: 'ok' });
     }
     if (!old) { this.send(w, { t: 'empty' }); return this.end(w, 'empty'); }
     const id = crypto.randomUUID();
     w.serializeAttachment({ ...me, as: 'guest', id, key, at }); this.send(w, { t: 'ok' }); this.send(old, { t: '+', id, near: [...this.removed.values()].includes(me.ip) });
   }
-  left(w) {
+  left(w, abrupt = false) {
     const me = w.deserializeAttachment(); if (!me?.as) return;
     w.serializeAttachment({ ip: me.ip });
     if (me.as === 'guest') {
-      if (!this.guests().some(g => g.deserializeAttachment().key === me.key)) this.crew.delete(me.key);
-      return this.send(this.host(), { t: '-', id: me.id });
+      // While the host is silent, guests reconnect to look for it. They stay on the list then, or nobody could take over
+      // Both sockets can already be closed when the guest callback runs.
+      const host = this.host(), silent = !host || Date.now() - (this.heard.get(host) ?? 0) > HOST_SILENT / 2;
+      if (!this.guests().some(g => g.deserializeAttachment().key === me.key)) {
+        if (silent) this.markAway(me.key);
+        else if (abrupt && me.in && this.crew.has(me.key)) {
+          this.markAway(me.key);
+          this.interrupted.add(me.key);
+        } else this.forget(me.key);
+      }
+      return this.send(host, { t: '-', id: me.id });
     }
     this.gone = Date.now();
     for (const g of this.guests()) { g.serializeAttachment({ ip: g.deserializeAttachment().ip }); this.end(g, 'host left'); }
   }
-  webSocketClose(w) { this.left(w); try { w.close(); } catch {} }
-  webSocketError(w) { this.left(w); }
+  webSocketClose(w, code) { this.left(w, code === 1006); try { w.close(); } catch {} }
+  webSocketError(w) { this.left(w, true); }
 }
