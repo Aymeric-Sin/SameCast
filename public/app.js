@@ -19,7 +19,7 @@ function parse(raw) {
   let s = raw.trim(), u;
   if (!s) return null;
   const mine = /^local:(\d{1,15}):([^\s]{1,600})$/.exec(s);
-  if (mine) { const n = tidy(decodeName(mine[2]), 200); return n ? { kind: 'local', ref: mine[1] + ':' + n, label: n.replace(/\.\w{2,4}$/, ''), url: s, file: n, size: +mine[1] } : null; }
+  if (mine) { const n = tidy(decodeName(mine[2]), 200); return n ? { kind: 'local', ref: mine[1] + ':' + n, label: n.replace(/\.\w{2,4}$/, ''), url: s, file: n, bytes: +mine[1] } : null; }
   if (s.startsWith('embed:')) {
     try {
       const e = new URL(s.slice(6));
@@ -32,6 +32,7 @@ function parse(raw) {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
   try { u = new URL(s); } catch { return { error: `“${raw}” is not a link.` }; }
   if (!/^https?:$/.test(u.protocol)) return { error: 'Only http and https links work.' };
+  if (!/[.:]/.test(u.hostname)) return { error: `“${raw}” is not a link.` };
   const h = u.hostname.replace(/^(www|m|music)\./, ''), p = u.pathname.split('/').filter(Boolean), q = u.searchParams;
   const ok = (kind, ref, label, url, more) => ({ kind, ref, label, url, ...more });
 
@@ -122,7 +123,7 @@ async function mount(t) {
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
-  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = null; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
+  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = t.goal = t.asked = null; t.seekOnly = false; t.aimed = false; t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
   const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
   if (t.ask && !trusted.has(t.ask)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => { trust(t.ask); mount(t); };
@@ -171,7 +172,7 @@ async function mount(t) {
             return { pos: fine(t), start: g.seekableStart || 0, end: t.isLive ? end + (Date.now() - t.endAt) / 1000 : end, locked: g.allowSeeking === false };
           },
           seek(x, stay) { t.rewound = true; t.toLive = (t.toLive | 0) + 1; if (t.fast || t.isLive) { t.fast = false; y.setPlaybackRate(1); } y.seekTo(x, true); if (!stay) y.playVideo(); },
-          speed: () => y.getPlaybackRate(),
+          speed: () => y.getPlaybackRate(), rates: () => y.getAvailablePlaybackRates?.(),
           pause: () => y.pauseVideo(), play: () => y.playVideo(),
           rate: x => { if (y.getPlaybackRate() !== x) y.setPlaybackRate(x); },
           stats: () => [y.getPlaybackQuality?.(), late(t)],
@@ -207,7 +208,7 @@ async function mount(t) {
           if (t.past) { t.past = null; p.setChannel(t.ref); go(); }
           else { p.pause(); setTimeout(() => live() && go(), 150); }
         },
-        paused: () => !t.hid && p.isPaused(), moving: () => !p.isPaused(), time: () => p.getCurrentTime() || 0,
+        paused: () => t.past?.want != null ? !!t.past.stay : !t.hid && p.isPaused(), moving: () => t.past?.want == null && !p.isPaused(), time: () => p.getCurrentTime() || 0,
         where() {
           if (t.kind !== 'tw') return { start: 0, end: p.getDuration() || 0, pos: fine(t) };
           const end = t.cast ? (Date.now() + (guest() && net.skew || 0) - t.cast.t0) / 1000 : 0;
@@ -216,12 +217,19 @@ async function mount(t) {
         seek(x, stay) {
           if (t.kind !== 'tw') { t.quiet = Date.now() + 5000; p.seek(x); if (!stay) go(); return; }
           t.quiet = Date.now() + 5000; t.halt = null;
+          // Still opening the recording: change where it starts instead of opening it again for every press
+          if (t.past?.want != null && Date.now() - t.past.at < 8000) { Object.assign(t.past, { want: Math.max(0, x), stay: !!stay, off: 1 }); if (!stay) go(); return; }
           const known = t.past ? p.getDuration() : 0;
-          if (t.past && x < known - 5) { p.seek(x); if (!stay) go(); return; }
-          t.past = { want: Math.max(0, x), tries: 0 };
-          p.setVideo('v' + t.cast.id, Math.floor(t.past.want)); go();
+          if (t.past && t.past.want == null && x < known - 5) { p.seek(x); if (!stay) go(); return; }
+          t.past = { want: Math.max(0, x), tries: 0, stay: !!stay, at: Date.now() };
+          p.setVideo('v' + t.cast.id, Math.floor(t.past.want));
+          if (t.past?.want != null) go();
         },
-        pause: () => { t.asked = Date.now(); t.hid = t.want = false; p.pause(); }, play: () => go(), stuck: () => p.isPaused(), again: () => p.play(),
+        pause: () => {
+          if (t.past?.want != null) { t.past.stay = true; return; }
+          t.asked = Date.now(); t.hid = t.want = false; p.pause();
+        },
+        play: () => { if (t.past) t.past.stay = false; go(); }, stuck: () => p.isPaused(), again: () => p.play(),
         behind() {
           if (t.kind !== 'tw' || t.past || p.isPaused()) return null;
           const x = p.getPlaybackStats?.()?.hlsLatencyBroadcaster;
@@ -248,8 +256,10 @@ async function mount(t) {
       if (t.past?.want != null) {
         const want = t.past.want, end = p.getDuration(), to = Math.max(0, Math.min(want, end - 8));
         t.past.want = null;
-        if (Math.abs(p.getCurrentTime() - to) > 4) p.seek(to);
+        if (Math.abs(p.getCurrentTime() - to) > (t.past.off || 4)) p.seek(to);
         if (want - to > 5) toast(`Twitch's recording is ${clockText(want - to)} short of that moment, so it starts a little earlier.`);
+        // Twitch has to start the recording to resolve a pending seek.
+        if (t.past.stay) { t.past.stay = false; t.api.pause(); }
         sound(t);
       }
       clock(t);
@@ -267,7 +277,7 @@ async function mount(t) {
       t.over = true;
       if (!t.past) { t.want = t.hid = false; return; }
       const at = p.getDuration();
-      if (at - (t.past.from || 0) > 20) { t.past = { want: at, from: at }; t.quiet = Date.now() + 5000; p.setVideo('v' + t.cast.id, Math.floor(at)); go(); }
+      if (at - (t.past.from || 0) > 20) { t.past = { want: at, from: at, at: Date.now() }; t.quiet = Date.now() + 5000; p.setVideo('v' + t.cast.id, Math.floor(at)); go(); }
       else { toast(`${t.label} caught up with the recording. Back to live.`); goLive(t); }
     });
     on(T.PLAYBACK_BLOCKED, () => { t.playing = false; say(t, 'Twitch blocked autoplay. Press play.'); paint(); });
@@ -311,10 +321,10 @@ async function mount(t) {
     }
   } else if (t.kind === 'site') { box(card(t)); wants(); }
   else {
-    const own = t.kind === 'local', file = own && files.get(t.ref);
+    const own = t.kind === 'local', file = own && t.localFile;
     if (own && !file) {
       say(t, guest() ? `The host is playing “${t.file}” from their device. Choose your own copy and it stays in time with theirs.` : `“${t.file}” plays from your device. Choose it again to continue.`);
-      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Choose the file'; b.onclick = () => pickFiles(f => { if (f[0].size !== t.size) toast('This is not the exact same file. It is lined up by its position, so check that the picture matches.'); files.set(t.ref, f[0]); mount(t); });
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Choose the file'; b.onclick = () => pickFiles(f => { if (f[0].size !== t.bytes) toast('This is not the exact same file. It is lined up by its position, so check that the picture matches.'); t.localFile = remember(t.ref, f[0]); mount(t); });
       t.noteEl.append(b); return;
     }
     const v = document.createElement('video');
@@ -343,8 +353,8 @@ async function mount(t) {
     };
     v.onplaying = started; for (const e of ['play', 'pause', 'seeked']) v.addEventListener(e, () => { if (live() && t.playing) { clock(t); poke(); } });
     if (own) { v.onerror = bad; v.src = src = URL.createObjectURL(file); }
-    else if (/\.m3u8$/i.test(new URL(t.ref).pathname) && !v.canPlayType('application/vnd.apple.mpegurl')) {
-      try { await lib('https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js', 'sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2'); } catch { return bad(); }
+    else if (/\.m3u8$/i.test(new URL(t.ref).pathname) && window.MediaSource) {  // also where the browser says it can play these itself: that player fails on more broadcasts and cannot jump to live
+      try { await lib('https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js', 'sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2'); } catch { if (!live()) return; if (!v.canPlayType('application/vnd.apple.mpegurl')) return bad(); v.onerror = bad; v.src = t.ref; return; }
       if (!live()) return;
       hls = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 30, backBufferLength: 30, enableWorker: true });
       hls.on(Hls.Events.ERROR, (_, e) => e.fatal && bad());
@@ -399,7 +409,16 @@ async function findVideo(url) {
 }
 
 /* Files from this device. They are never uploaded: everyone plays their own copy */
-const files = new Map();
+// A file belongs to its tile. Name and byte count are only shared metadata.
+// Files chosen before are remembered, so a tile that comes back does not ask again. Two different ones that look the same are not guessed
+const chosen = new Map();
+function remember(ref, file) {
+  // Even matching modification times do not identify a file across folders.
+  // A restored tile can safely reuse the original File object.
+  const previous = chosen.get(ref);
+  chosen.set(ref, previous === undefined || previous === file ? file : null);
+  return file;
+}
 function pickFiles(f) {
   const i = document.createElement('input'); i.type = 'file'; i.accept = 'video/*,audio/*,.mkv'; i.multiple = true;
   i.onchange = () => { if (i.files.length) f([...i.files]); }; i.click();
@@ -408,7 +427,7 @@ function addFiles(list) {
   if (locked()) return;
   const ok = list.filter(f => /^(video|audio)\//.test(f.type) || /\.(mkv|flac|m4a|opus)$/i.test(f.name));
   if (!ok.length) return toast('Only video and sound files can be added.');
-  for (const f of ok) { const n = tidy(f.name, 200) || 'File'; files.set(f.size + ':' + n, f); add(`local:${f.size}:${encodeURIComponent(n)}`); }
+  for (const f of ok) { const n = tidy(f.name, 200) || 'File'; add(`local:${f.size}:${encodeURIComponent(n)}`, false, f); }
 }
 
 /* Players that the companion extension moves for us: Kick, Bilibili, Vimeo, Dailymotion, and sites in their own window */
@@ -558,11 +577,27 @@ function chase(t, now = Date.now()) {
   else if (!t.halt && now - (t.jumped || 0) > 60000) { t.jumped = now; t.slow = 0; t.api.live(); }
 }
 
-// Players report their position a few times per second. This estimates it in between
+// Players report their position a few times per second, and each report is noticed a little late, never early.
+// So among the last reports, the one furthest ahead is the most accurate
 function fine(t) {
-  const v = t.api.time(), now = performance.now(), c = t.cur;
-  if (!c || c.v !== v) t.cur = { v, at: now };
-  return t.cur.v + (t.api.moving() ? Math.min(1.2, (now - t.cur.at) / 1000) * (t.api.speed?.() || 1) : 0);
+  const v = t.api.time(), now = performance.now() / 1000, rate = t.api.speed?.() || 1;
+  if (!t.api.moving()) { t.cur = null; return v; }
+  const at = v - now * rate; let c = t.cur;
+  // After a jump or a change of speed, the first position may be a picture that still loads, so counting starts with the next one
+  if (!c || c.rate !== rate || v < c.v || at < c.ahead - 1 || at > c.ahead + .3) t.cur = { rate, v, at: now, seen: [], ahead: at };
+  else if (c.v !== v) {
+    c.v = v; c.at = now; c.seen.push(at); if (c.seen.length > 8) c.seen.shift();
+    c.ahead = Math.max(...c.seen);
+  }
+  c = t.cur;
+  return Math.max(v, c.ahead + Math.min(now, c.at + 1.2) * rate);
+}
+// True once there are enough reports since the last jump or change of speed
+const sureOf = t => (t.cur?.seen.length || 0) >= 5;
+// Loading a new position while paused can look like playing. Twitch does not tell them apart, so there the position has to advance
+const runs = t => t.api.moving() && (!!t.api.rate || (t.cur?.seen.length || 0) >= 2);
+async function sharpen(set) {
+  for (const end = Date.now() + 1600; Date.now() < end && !set.every(t => !t.api?.moving?.() || (t.api.where(), !t.cur || sureOf(t)));) await new Promise(r => setTimeout(r, 40));
 }
 
 /* Pause and rewind */
@@ -608,7 +643,7 @@ async function seek(t, to) {
   if (!t.isLive) { const w = t.api.where(); t.api.seek(Math.max(0, Math.min(to, w.end - 1)), t.api.paused()); poke(); return clock(t); }
   const w = t.api.where(), normal = t.kind === 'tw' ? (t.lag || 5) : (t.best || 0);
   if (to >= w.end - normal - 2) return goLive(t);
-  t.api.seek(Math.max(w.start, to));
+  t.api.seek(Math.max(w.start, to), t.api.paused());
   clock(t); poke();
   if (t.kind !== 'tw') { const run = t.run; setTimeout(() => { if (t.run === run && canMove(t) && t.rewound && Math.abs(t.api.where().pos - to) > 15) toast(`${t.label}: this stream did not allow going back that far.`); }, 4000); }
 }
@@ -868,10 +903,7 @@ addEventListener('message', e => {
 });
 function chapterClock(t,pos) {
   const c = t.chapters;
-  if (t.ui.chapter) {
-    put(t.ui.chapter,'hidden',!c || guest());
-    if(c) put(t.ui.chapter,'textContent', t.r?.[2]<620 ? '☷' : 'Chapters ▾');
-  }
+  if (t.ui.chapter) put(t.ui.chapter,'hidden',!c || guest());
   if (!c) return;
   if (!c.rows.length && c.apiRows?.length && t.api.where().end > 0) {
     const rows = c.apiRows; c.apiRows = null; acceptChapters(t,c,rows);
@@ -1027,7 +1059,7 @@ function make(info) {
   const key = (k, icon, cls = '') => `<button type="button" data-k="${k}" class="${cls}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[icon]}</svg></button>`;
   el.innerHTML = `<div class="fit"></div><div class="strip" draggable="true"><b></b><button type="button" data-k="original" hidden aria-label="Open original website"><svg viewBox="0 0 24 24" aria-hidden="true">${I.out}</svg></button><pre class="stats" hidden></pre>
     <div class="time" hidden><button type="button" class="tog q"></button><button type="button" class="b30 q" title="Back 30 seconds">-30</button><button type="button" class="b10 q" title="Back 10 seconds">-10</button><input class="q" type="range" step="1" aria-label="Position in the stream"><button type="button" class="fwd q" title="Forward 10 seconds">+10</button><button type="button" class="now"></button></div>
-    <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q"></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}<button type="button" class="chapter" hidden>Chapters ▾</button>${key('mute', 'on')}</div>`;
+    <span class="gone" hidden></span><input class="vol q" type="range" min="0" max="100" value="80"><output class="q"></output>${key('re', 're', 'x q')}${key('big', 'big', 'q')}${key('del', 'x', 'q')}<button type="button" class="chapter" hidden></button>${key('mute', 'on')}</div>`;
   { const n = document.createElement('div'); n.className = 'note'; n.hidden = true; if (t.kind.startsWith('tw')) el.querySelector('b').after(n); else el.append(n); }  // a note over the player would pause Twitch
   t.fit = el.querySelector('.fit'); t.noteEl = el.querySelector('.note'); t.range = el.querySelector('.vol');
   t.k = Object.fromEntries([...el.querySelectorAll('[data-k]')].map(b => [b.dataset.k, b]));
@@ -1093,8 +1125,16 @@ function say(t, text, link, own) {
     }
   }
 }
-function add(text, restoring) {
-  if (guest() && !restoring) { if (!speak(text)) return 0; toast('Sent to the host.'); return 1; }
+function add(text, restoring, localFile) {
+  if (guest() && !restoring) {
+    if (!speak(text)) return 0;
+    if (localFile) {
+      const queue = net.suggestedFiles ??= [];
+      queue.push({ url: text, file: localFile });
+      if (queue.length > MAX) queue.shift();
+    }
+    toast('Sent to the host.'); return 1;
+  }
   const bad = []; let n = 0, pending = 0;
   for (const part of text.split(/[\s,]+(?=\S)/).filter(s => s.trim())) {
     const info = parse(part);
@@ -1103,6 +1143,7 @@ function add(text, restoring) {
     if (info.error) { bad.push(info.error); continue; }
     if (tiles.length >= MAX) { bad.push(`${MAX} streams is the limit.`); break; }
     const t = make(info);
+    if (info.kind === 'local') t.localFile = localFile ? remember(t.ref, localFile) : chosen.get(t.ref);
     if (/^(other|file|embed)$/.test(info.kind)) { const h = new URL(info.kind === 'embed' ? info.ref : info.url).host; if (restoring) t.ask = h; else trust(h); }
     tiles.push(t); stage.append(t.el); n++;
   }
@@ -1170,11 +1211,14 @@ function arrange(n, big, W, H, side, rail) {
     const mh = Math.min(W * 9 / 16 + BAR, H * .7), mw = (mh - BAR) * 16 / 9;
     main = [(W - mw) / 2, 0, mw, mh]; rest = place(n - 1, 0, mh + GAP, W, H - mh - GAP);
   } else {
-    const m = n - 1; let mw, mh, rw, col = m > 5 ? 2 : 1, rows = Math.ceil(m / col);
+    const m = n - 1; let mw, mh, rw;
     if (rail == null && m > 1) {
-      const share = h => ((h - GAP * (rows - 1)) / rows - BAR) * 16 / 9 * col + GAP * (col - 1);
-      mh = Math.min(H, (W - GAP * col + 16 / 9 * (BAR + col * (GAP * (rows - 1) / rows + BAR))) / (16 / 9 * (1 + col / rows)));
-      mw = (mh - BAR) * 16 / 9; rw = share(mh);
+      for (let col = m > 5 ? 2 : 1; ; col++) {
+        const rows = Math.ceil(m / col), share = h => ((h - GAP * (rows - 1)) / rows - BAR) * 16 / 9 * col + GAP * (col - 1);
+        mh = Math.min(H, (W - GAP * col + 16 / 9 * (BAR + col * (GAP * (rows - 1) / rows + BAR))) / (16 / 9 * (1 + col / rows)));
+        mw = (mh - BAR) * 16 / 9; rw = share(mh);
+        if (rw / col > 100 || col > 3) break;  // with many players on a small screen, one more column keeps the small ones watchable
+      }
     } else {
       const p = pack(m, W * (rail ?? .24), H); rw = p.c * p.tw + GAP * (p.c - 1);
       mh = Math.min(H, (W - rw - GAP) * 9 / 16 + BAR); mw = (mh - BAR) * 16 / 9;
@@ -1195,6 +1239,7 @@ function rescale() {
   document.documentElement.style.setProperty('--u', scale); document.documentElement.style.setProperty('--h', BAR / scale + 'px');
 }
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
+let sized = store.get('sized', false);
 let base = null, baseN = 0, settle;
 function layout(animate, hold) {
   clearTimeout(settle);
@@ -1218,7 +1263,9 @@ function layout(animate, hold) {
     // Changing either can repaint the entire embedded player, even with lowering off.
     const key = focus && opt.small === 'keep' && t.kind.startsWith('yt')
       ? [t.kind, t === focus, tiles.length, opt.quality, window.devicePixelRatio].join() : null;
-    const fixed = !!(key && t.viewport === key && t.at && t.size);
+    // Once the resize is over, a picture that would be stretched a lot, or rendered far too large, gets its real size back
+    const have = t.size ? t.size[0] * t.zoom : 0, off = !hold && !+opt.quality && (w > have * 1.25 || have > base[0] * 2.2);
+    const fixed = !!(key && !off && t.viewport === key && t.at && t.size);
     const up = Math.max(1, mw / w, mh / ph), [fw, fh] = site ? [w, ph] : fixed || (hold && !key && t.size) ? t.size : [Math.round(w * up), Math.round(ph * up)];
     const aim = +opt.quality ? +opt.quality / fh / (window.devicePixelRatio || 1) : Math.max(1, base[0] / fw);
     const z = fixed ? t.zoom : tw || site ? 1 : +Math.max(.3, Math.min(10, lowered(t) ? Math.min(1, aim) : aim)).toFixed(3), id = [t.kind, ...r, fw, fh, z, BAR].join();
@@ -1237,7 +1284,7 @@ function layout(animate, hold) {
     t.r = r;
   });
   const g = $('grip'); g.hidden = grip == null;
-  if (grip != null) { g.style.left = Math.round(grip) - 4 + 'px'; g.style.top = '0'; g.style.bottom = '0'; g.classList.toggle('new', !store.get('sized', false)); }
+  if (grip != null) { g.style.left = Math.round(grip) - 4 + 'px'; g.style.top = '0'; g.style.bottom = '0'; g.classList.toggle('new', !sized); }
 }
 function paint() {
   for (const t of tiles) {
@@ -1360,7 +1407,7 @@ function changed() {
 /* Line up streams of the same event */
 let lineup = null;  // { e: clock time at `at`, at, still, ref }
 const picked = new Set(), clockNow = () => Date.now() / 1000;
-const eventNow = () => lineup.still ? lineup.e : lineup.e + (Date.now() - lineup.at) / 1000;
+const eventNow = () => lineup.still ? lineup.e : lineup.e + (Date.now() - lineup.at) / 1000 * (lineup.anchor?.api?.speed?.() || 1);
 const canLine = t => t.playing && t.api?.where && t.api.paused;
 const liveClock = t => clockNow() - (t.lag || 5);
 function epoch(t) {
@@ -1373,6 +1420,11 @@ const work = t => t.kind.startsWith('yt') ? 'yt:' + (t.kind === 'yt' ? t.ref : t
 const lead = t => Math.min(t.best || 4, 20);
 const edge = t => t.isLive && t.kind !== 'tw' ? epoch(t) + t.api.where().end - lead(t) : t.kind === 'tw' ? clockNow() - 45 : Infinity;
 async function lineStart(taped0) {
+  if (lineStart.busy) return;
+  lineStart.busy = true;
+  try { await sharpen(tiles.filter(t => picked.has(t) && canLine(t))); await lineBegin(taped0); } finally { lineStart.busy = false; }
+}
+async function lineBegin(taped0) {
   const list = tiles.filter(t => picked.has(t) && canLine(t));
   if (list.length < 2) return toast('Pick at least two streams that are playing.');
   const near = list.filter(t => t.kind === 'tw' && !t.past);
@@ -1390,13 +1442,13 @@ async function lineStart(taped0) {
   let jumped = false;
   for (const t of set) {
     t.epoch = t === ref ? null : epoch(t) ?? starts.get(work(t));
-    t.trim ||= 0; if (!t.isLive && t.kind !== 'tw') t.trim = 0; t.rewound = true; t.fast = false; t.hold = 0; t.manualAt = 0; t.fixes = 0; t.lined = true;
+    t.trim ||= 0; if (!t.isLive && t.kind !== 'tw') t.trim = 0; t.rewound = true; t.fast = false; t.hold = 0; t.manualAt = 0; t.fixes = t.pushes = t.exact = 0; t.aimed = false; t.goal = t.asked = t.pausedTarget = null; t.lined = true;
     if (t.kind === 'tw' && t !== ref && !t.past) { t.api.seek(e + t.trim - t.epoch); t.hold = Date.now() + 6000; }
     if (t.api.paused()) t.api.play();
     if (t.isLive && t.kind !== 'tw' && shown(t) - t.trim < e - 1.5 && edge(t) - t.trim - e < 8) { t.api.live(); jumped = true; }
   }
-  clearInterval(lineup?.timer);
-  lineup = { timer: setInterval(lineTick, 200), e: isFinite(e) ? e : clockNow(), at: Date.now(), still: false, ref, grace: Date.now() + 3000 };
+  clearInterval(lineup?.timer); clearInterval(lineup?.fine);
+  lineup = { timer: setInterval(lineTick, 200), fine: setInterval(() => { for (const t of tiles) if (t.lined && t.playing) try { fine(t); } catch {} }, 60), e: isFinite(e) ? e : clockNow(), at: Date.now(), still: false, ref, grace: Date.now() + 3000 };
   // Identical YouTube VODs already have a shared timeline. Follow the audible copy.
   lineup.copies = set.every(t => t.kind === 'yt' && !t.isLive && t.ref && t.ref === set[0].ref);
   // Twitch seeks reload video. Follow one real player instead of chasing a wall clock on both.
@@ -1405,7 +1457,8 @@ async function lineStart(taped0) {
     if (lineup.copies) {
       const a = lineup.anchor;
       lineup.e = a.epoch + a.api.where().pos;
-      for (const t of set) t.api.rate(a.api.speed());
+      commonSpeed(set, a, Date.now());
+      if (!lineup) return;
     }
     for (const t of set) { t.bias = 0; t.driftSince = null; t.manualAt = 0; }
   }
@@ -1446,8 +1499,11 @@ async function lineLive() {
   lineSettle(); lineShow(); poke();
 }
 let lining = null;
-function lineStop() { if (!lineup) return; clearInterval(lineup.timer); lineup = null; heardNote = ''; for (const t of tiles) if (t.lined) { t.lined = false; t.off = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } } lineShow(); }
+function lineStop() { if (!lineup) return; clearInterval(lineup.timer); clearInterval(lineup.fine); if (lineup.wait) lineResume(); lineup = null; heardNote = ''; for (const t of tiles) if (t.lined) { t.lined = t.seekOnly = false; t.off = null; if (t.nudge) pushed(t, t.nudge); } lineShow(); }
+// The live stream the others follow may be removed or reloaded. The rest then stay together by themselves
+function checkRef() { const r = lineup.ref; if (r && !(r.lined && tiles.includes(r))) { lineup.ref = null; lineShow(); } }
 function lineShift(by) {
+  checkRef();
   if (lineup.listen && by) lineup.listen.cancelled = true;
   let to = eventNow() + by;
   for (const t of tiles) if (t.lined && t.isLive && t.epoch != null) to = Math.min(to, (t.kind === 'tw' ? clockNow() - 45 : t.epoch + t.api.where().end - (t.best || 4)) - t.trim);
@@ -1456,24 +1512,25 @@ function lineShift(by) {
     if (lineup.copies || lineup.anchor.kind === 'twvod') to = Math.min(to, ...tiles.filter(t => t.lined).map(t => t.epoch + t.api.where().end - 1 - t.trim));
     to = Math.max(to, ...tiles.filter(t => t.lined).map(t => t.epoch - t.trim));
     for (const t of tiles) if (t.lined) {
-      t.manualAt = 0; t.hold = Date.now() + 3000; t.fixes = 0; t.driftSince = null;
-      t.api.seek(to + t.trim - t.epoch, lineup.still);
+      t.manualAt = 0; t.fixes = t.pushes = 0; t.driftSince = null; if (t.nudge) pushed(t, t.nudge);
+      aim(t, to + t.trim - t.epoch, lineup.copies ? 1500 : 3000, lineup.still || (lineup.wait && t !== lineup.anchor));
     }
     lineup.e = to; lineup.at = Date.now(); lineup.grace = Date.now() + 3000; poke(); return;
   }
-  lineup.e = to; lineup.at = Date.now(); lineup.settle = 0; lineup.live = false; for (const t of tiles) if (t.lined) { t.hold = 0; t.fixes = 0; t.nudge = null; } lineTick(); poke();
+  lineup.e = to; lineup.at = Date.now(); lineup.settle = 0; lineup.live = false; for (const t of tiles) if (t.lined) { t.pausedTarget = null; t.hold = 0; t.fixes = t.pushes = 0; if (t.nudge) pushed(t, t.nudge); } lineTick(); poke();
 }
 function linePause(still) {
   if (!lineup || lineup.still === still) return;
   if (lineup.listen) lineup.listen.cancelled = true;
-  lineup.e = eventNow(); lineup.at = Date.now(); lineup.settle = 0; lineup.live = false; lineup.still = still; lineup.grace = Date.now() + 1500;
+  checkRef(); lineup.e = eventNow(); lineup.at = Date.now(); lineup.settle = 0; lineup.live = lineup.wait = false; lineup.still = still; lineup.grace = Date.now() + 1500;
   if (!still && lineup.ref) return lineStop();
-  for (const t of tiles) if (t.lined) { try { still ? t.api.pause() : t.api.play(); } catch {} t.hold = 0; } poke();
+  for (const t of tiles) if (t.lined) { t.pausedTarget = null; if (t.nudge) pushed(t, t.nudge); try { still ? t.api.pause() : t.api.play(); } catch {} t.hold = 0; } poke();
 }
 function lineTick() {
   if (!lineup) return;
   const set = tiles.filter(t => t.lined);
   if (guest() || set.length < 2) return lineStop();
+  checkRef();
   if (lineup.listen) {
     if (stableSound(lineup.listen)) return;
     lineup.listen.cancelled = true;
@@ -1485,10 +1542,21 @@ function lineTick() {
     if (t === lineup.ref || !canLine(t)) continue;
     try {
       if (t.isLive && t.kind !== 'tw') t.epoch = epoch(t);
-      const still = t.api.paused(), to = eventNow() + t.trim - t.epoch;
+      const still = t.api.paused() || lineup.still && !runs(t), to = eventNow() + t.trim - t.epoch;
       if (Date.now() > lineup.grace && still !== lineup.still) return linePause(still);
-      if (still) { if (lineup.still && Math.abs(t.api.where().pos - to) > .2 && Date.now() > t.hold) { t.hold = Date.now() + 1500; t.api.seek(to, true); } continue; }
-      if (!lineup.still) steer(t, to);
+      if (still) {
+        if (!lineup.still) continue;
+        const w = t.api.where();
+        const target = Math.max(w.start || 0, Math.min(to, w.end > 0 ? w.end : Infinity));
+        if (Math.abs(w.pos - target) <= .2) { t.pausedTarget = null; continue; }
+        // Count retries against the requested time, even if a live seek window moves.
+        if (!t.pausedTarget || Math.abs(t.pausedTarget.to - to) > .2) t.pausedTarget = { to, tries: 0 };
+        if (Date.now() > t.hold && t.pausedTarget.tries < 3) {
+          t.pausedTarget.tries++; t.hold = Date.now() + 1500; t.api.seek(target, true);
+        }
+        continue;
+      }
+      if (!lineup.still) steer(t, to, 1, .05);
     } catch {}
   }
 }
@@ -1496,31 +1564,108 @@ function anchorTick(set) {
   const a = lineup.anchor, now = Date.now();
   if (!set.includes(a)) return lineStop();
   if (set.some(t => !canLine(t) || t.past?.want != null)) return;
-  if (now > lineup.grace) {
-    for (const t of set) if (now > t.hold && t.api.paused() !== lineup.still) return linePause(!lineup.still);
+  if (lineup.wait && a.api.paused()) { lineup.wait = false; return linePause(true); }
+  if (now > lineup.grace && !lineup.wait) {
+    for (const t of set) if (now > t.hold && (lineup.still ? runs(t) : t.api.paused())) return linePause(!lineup.still);  // loading while paused is not playing
   }
-  if (now < a.hold || (!lineup.still && !a.api.moving())) return;
+  if (lineup.wait && !a.api.moving()) {
+    for (const t of set) if (t !== a && t.api.moving() && now >= (t.waitPauseAt || 0)) {
+      t.api.pause(); t.waitPauseAt = now + 500;
+    }
+  }
+  if (now < a.hold) return;
   const at = a.api.where().pos + a.epoch - a.trim;
   if (!Number.isFinite(at)) return;
   lineup.e = at; lineup.at = now; a.off = 0;
+  // While the followed player loads, the others wait for it. Short hiccups are left alone
+  if (!lineup.still && !a.api.moving()) {
+    lineup.stall ??= now;
+    if (!lineup.wait && now - lineup.stall > 1000 && a.api.where().end - a.api.where().pos > 1) { lineup.wait = true; for (const t of set) if (t !== a) { if (t.nudge) pushed(t, t.nudge); t.api.pause(); } }
+    return;
+  }
+  lineup.stall = null;
+  if (lineup.wait) return lineResume();
+  if (lineup.copies && !commonSpeed(set, a, now)) return;
   for (const t of set) {
     if (t === a || now < t.hold) continue;
-    const to = Math.max(0, at + t.trim - t.epoch);
-    const off = t.off = t.api.where().pos - to;
-    if (lineup.copies && t.api.speed() !== a.api.speed()) t.api.rate(a.api.speed());
+    const to = Math.max(0, at + t.trim - t.epoch), off = t.off = t.api.where().pos - to, far = Math.abs(off);
+    if (lineup.copies) {
+      const speed = a.api.speed();
+      if (t.manualAt && now < t.manualAt) continue;
+      const asked = t.manualAt; t.manualAt = 0;
+      if (lineup.still) { if (far <= .05 || moved(t, to)) t.fixes = 0; if (far > .05 && t.fixes < 3) { t.fixes++; aim(t, to, 1500, true); } continue; }
+      if (asked && far > .6) { t.nudge = null; t.api.rate(speed); aim(t, to, 1500); continue; }
+      steer(t, to, speed, .05, 1);
+      continue;
+    }
     if (t.manualAt) {
       if (now < t.manualAt) continue;
       t.manualAt = 0;
     } else {
-      if (Math.abs(off) < (lineup.copies ? .15 : .4)) { t.driftSince = null; t.fixes = 0; continue; }
-      if (lineup.still || !t.api.moving() || t.fixes >= 3) continue;
+      if (lineup.still) {
+        if (far < .4) t.fixes = 0;
+        else {
+          if (!t.goal || t.goal.run || Math.abs(to - t.goal.to) >= .4) t.fixes = 0;
+          if (t.fixes < 3) { t.fixes++; aim(t, to, 3500, true); }
+        }
+        continue;
+      }
+      if (moved(t, to)) t.fixes = 0;
+      if (sureOf(t)) landed(t, off, to);
+      if (far < (t.exact > 0 ? .15 : .4)) { t.driftSince = null; t.fixes = 0; if (sureOf(t)) t.exact = 0; continue; }
+      if (!t.api.moving() || t.fixes >= 3) continue;
       t.driftSince ??= now;
-      const wait = lineup.copies ? (Math.abs(off) > 1 ? 0 : 600) : 1000;
-      if (now - t.driftSince < wait) continue;
+      if (now - t.driftSince < 1000) continue;
     }
-    t.driftSince = null; t.fixes++; t.hold = now + (lineup.copies ? 1500 : 3500);
-    t.api.seek(to, lineup.still);
+    t.driftSince = null; t.fixes++; if (t.exact > 0) t.exact--;
+    aim(t, to, 3500, lineup.still);
   }
+}
+// Select one shared speed. A request can be ignored or rounded, so only
+// announce a change once every player has actually reported the new rate.
+function commonSpeed(set, anchor, now) {
+  const current = anchor.api.speed();
+  let change = lineup.speedChange;
+  // Another speed was chosen meanwhile: the latest choice counts
+  if (change && current !== change.from && current !== change.target) change = lineup.speedChange = null;
+  // A temporary rate belongs to the speed it was calculated for.
+  for (const t of set) if (t.nudge && t.nudge.base !== current) pushed(t, t.nudge);
+  if (!change && set.every(t => t.nudge || t.api.speed() === current)) return true;
+  const fail = () => {
+    lineStop();
+    toast('Line Up stopped because the players could not use the same speed.');
+    return false;
+  };
+  if (!change) {
+    const lists = set.map(t => t.api.rates?.()).filter(list => list?.length);
+    const shared = lists.length ? lists[0].filter(r => lists.every(list => list.includes(r))) : [current];
+    if (!shared.length) return fail();
+    const target = shared.reduce((best, r) => Math.abs(r - current) < Math.abs(best - current) ? r : best);
+    change = lineup.speedChange = { from: current, target, attempts: 0, next: now };
+    for (const t of set) if (t.nudge) pushed(t, t.nudge);
+  }
+  if (set.every(t => t.api.speed() === change.target)) {
+    lineup.speedChange = null;
+    if (change.target !== 1) for (const t of set) t.seekOnly = false;  // speeds work after all
+    if (change.from !== change.target) toast(`Line Up switched to ${change.target}× so all copies can play together.`);
+    return true;
+  }
+  // A stall or a hidden tab can suspend ticks. Count only requests actually sent.
+  if (now < change.next) return false;
+  if (change.attempts >= 3) {
+    if (change.target === 1) return fail();
+    // A copy that ignored three rate requests should correct by seeking.
+    for (const t of set) if (t.api.speed() !== change.target) t.seekOnly = true;
+    change.target = 1; change.attempts = 0;
+  }
+  change.attempts++;
+  change.next = now + 2000;
+  for (const t of set) if (t.api.speed() !== change.target) t.api.rate(change.target);
+  return false;
+}
+function lineResume() {
+  lineup.wait = false; lineup.grace = Date.now() + 1500;
+  for (const t of tiles) if (t.lined && t !== lineup.anchor && t.api) { t.hold = 0; t.api.play(); }
 }
 function nudge(t, d) {
   heardNote = '';
@@ -1533,7 +1678,7 @@ function nudge(t, d) {
     }
     lineShow(); return;
   }
-  for (const o of tiles) { o.fixes = 0; if (o.kind.startsWith('tw')) o.hold = 0; }
+  for (const o of tiles) { o.fixes = o.pushes = 0; if (o.kind.startsWith('tw')) o.hold = 0; }
   if (lineup) lineShift0(); lineShow();
 }
 const lineShift0 = () => { if (!lineup.ref) { const live = lineup.live; lineShift(0); lineup.live = live; } };
@@ -1551,8 +1696,8 @@ function lineHint() {
   $('lGo').textContent = 'Sync recordings';
 }
 function lineShow() {
-  if ($('line').hidden) return;
   for (const t of picked) if (!tiles.includes(t)) picked.delete(t);
+  if ($('line').hidden) { $('lList').replaceChildren(); return; }
   if (lineup) $('lHint').textContent = lineup.anchor ? 'Following ' + tileLabel(lineup.anchor) + '. Press + on the picture that shows the action late.' : 'Watch for something both show, like a kill or a goal. If one stream shows it late, press + on it.';
   if (lineup?.copies) $('lHint').textContent = 'Same YouTube video. Following ' + tileLabel(lineup.anchor) + ' by playback time. The numbers below are applied offsets.';
   const timed = lineup?.copies && !tiles.filter(t => t.lined).every(t => t.ears);
@@ -1641,7 +1786,7 @@ async function placeBySound(got, root) {
 function readyForSound(set) {
   const speed = set[0].api?.speed?.() || 1;
   return !lineup.settle && set.every(t => t.lined && tiles.includes(t) && canLine(t) && t.api.moving() &&
-    !t.api.paused() && !t.nudge && !t.manualAt && t.past?.want == null &&
+    !t.api.paused() && (!t.cur || sureOf(t)) && !t.nudge && !t.manualAt && t.past?.want == null &&
     !(t.hold > Date.now()) && (t.api.speed?.() || 1) === speed);
 }
 // During capture, keep the measured relationship fixed. Reject a pause, seek,
@@ -1670,17 +1815,16 @@ function applySound(placed, session) {
     if (t === root) continue;
     // Audio lag includes both a content offset and temporary player drift.
     // Only the former belongs in trim. Convert listening seconds to media time.
-    const lag = late * session.rate, drift = median(t) - origin;
-    const delta = lag + drift;
-    if (Math.abs(lag) < .12 && (Math.abs(drift) < .15 || Math.abs(delta) < .12)) continue;
-    if (Math.abs(delta) >= .12) t.trim = Math.round((t.trim + delta) * 100) / 100;
-    t.fixes = 0; t.hold = 0; t.driftSince = null;
-    if (Math.abs(lag) < .12) { changed++; continue; }
-    if (lineup.anchor) t.manualAt = Date.now();
-    else if ((!t.api.rate || Math.abs(lag) <= .15) && t !== lineup.ref) {
-      t.api.seek(Math.max(0, eventNow() + t.trim - t.epoch)); t.hold = Date.now() + 3500;
-    }
-    changed++;
+    const lag = late * session.rate, drift = median(t) - origin, delta = lag + drift;
+    // Players that change speed can close a small gap precisely. Others have to jump, and land less exactly than this
+    const heard = Math.abs(lag) >= (t.api.rate && t !== lineup.ref ? .05 : .12);
+    // If matching audio is already aligned, preserve a real position difference
+    // between recordings, but never accumulate small timing errors as trim.
+    if (!heard && !(t.api.rate && Math.abs(drift) >= .05 && Math.abs(delta) >= .05)) continue;
+    if (Math.abs(delta) >= .005) t.trim = Math.round((t.trim + delta) * 100) / 100 || 0;
+    t.fixes = t.pushes = 0; t.hold = 0; t.driftSince = null; changed++;
+    if (lineup.anchor) { t.manualAt = Date.now(); t.exact = 2; }
+    else if (!t.api.rate && t !== lineup.ref) { t.exact = 2; aim(t, eventNow() + t.trim - t.epoch, 3500); }
   }
   return changed;
 }
@@ -1691,11 +1835,10 @@ async function matchSound() {
     if (!set.includes(a)) return lineStop();
     const pos = a.api.where().pos;
     for (const t of set) {
-      t.trim = t.manualAt = t.fixes = 0; t.driftSince = null;
+      if (t.nudge) pushed(t, t.nudge);
+      t.trim = t.fixes = t.pushes = t.hold = 0; t.driftSince = null;
       if (t === a) continue;
-      t.hold = Date.now() + 1500;
-      t.api.rate(a.api.speed());
-      if (Math.abs(t.api.where().pos - pos) > .05) t.api.seek(pos, lineup.still);
+      t.manualAt = Date.now();
     }
     lineup.e = a.epoch + pos; lineup.at = Date.now();
     lineShow(); poke(); return;
@@ -1745,7 +1888,7 @@ async function matchSound() {
 }
 const lineHead = () => { $('lHint').textContent = hearing ? `Listening for sound the streams share, like the game or the casters… ${Math.floor((Date.now() - hearing.from) / 1000)} s${hearing.found > 1 ? `, ${hearing.found} of ${hearing.got.size} matched` : ''}` : heardNote; };
 $('lEar').onclick = matchSound;
-$('bLine').onclick = () => { $('line').hidden = false; if (!lineup && picked.size < 2) tiles.filter(canLine).forEach(t => picked.add(t)); lineShow(); };
+$('bLine').onclick = () => { $('line').hidden = false; for (const t of picked) if (!tiles.includes(t)) picked.delete(t); if (!lineup && picked.size < 2) tiles.filter(canLine).forEach(t => picked.add(t)); lineShow(); };
 $('lNo').onclick = () => { $('line').hidden = true; };
 {
   const p = $('line'), h = p.querySelector('header'); let from = null;
@@ -1843,7 +1986,7 @@ function close() {
   const n = net; net = null; unread = 0;
   clearInterval(n.beatTimer); clearInterval(n.fineTimer);
   clearTimeout(n.retry); clearTimeout(n.joinDeadline); try { n.peer?.destroy(); } catch {}
-  for (const t of tiles) { t.sync = null; if (t.nudge) { t.nudge = null; try { t.api.rate(1); } catch {} } }
+  for (const t of tiles) { t.sync = null; if (t.nudge) pushed(t, t.nudge); }
   beside.delete(SES); if (tab === SES) tab = null;
 }
 function status(text) { $('ses').classList.remove('up'); $('sState').textContent = text; }
@@ -2017,7 +2160,7 @@ function publish(now) {
   const same = !now && n.last && n.last.m.tiles.length === m.tiles.length && m.tiles.every((x, i) => {
     const y = n.last.m.tiles[i], a = x.s, b = y.s;
     if (x.i !== y.i || x.u !== y.u || !a !== !b) return false;
-    return !a || a.m === b.m && a.p === b.p && a.r === b.r && !!a.cast === !!b.cast && (a.m !== 'at' || a.pos == null || b.pos == null || Math.abs(a.pos - b.pos - (b.p ? 0 : (at - n.last.at) / 1000)) < .3);
+    return !a || a.m === b.m && a.p === b.p && a.r === b.r && !!a.cast === !!b.cast && (a.m !== 'at' || a.pos == null || b.pos == null || Math.abs(a.pos - b.pos - (b.p ? 0 : (at - n.last.at) / 1000 * (b.r || 1))) < .3);
   });
   if (same && at - n.last.at < 2000) return;
   n.last = { m, at }; all(m);
@@ -2125,6 +2268,11 @@ function mirror(list, got) {
         continue;
       }
       t = make(info); t.sid = x.i;
+      if (info.kind === 'local' && net?.suggestedFiles) {
+        const i = net.suggestedFiles.findIndex(f => f.url === info.url);
+        if (i >= 0) t.localFile = remember(t.ref, net.suggestedFiles.splice(i, 1)[0].file);
+      }
+      if (info.kind === 'local') t.localFile ||= chosen.get(t.ref);
       if (previous) { t.muted = previous.muted; t.vol = previous.vol; t.auto = previous.auto; if (focus === previous) focus = t; }
       fresh.push(t);
     }
@@ -2149,27 +2297,77 @@ function mirror(list, got) {
   tiles.forEach(follow);
 }
 // YouTube catches up by changing speed. Twitch recordings can only jump
-function steer(t, to, base = 1) {
-  const a = t.api, now = Date.now(), free = now > (t.hold || 0), hold = ms => { t.hold = now + ms; };
+// Jumps land a little late while the player loads. Measure how late, and aim ahead by that much next time
+function aim(t, to, wait, still, lead = 0) {
+  const run = still ? 0 : t.api.speed?.() || 1; if (moved(t, to)) t.jumps = 0;
+  t.aimed = !still; t.lead = lead; t.hold = Date.now() + wait; t.goal = { to, at: Date.now(), run };
+  t.api.seek(Math.max(0, to + lead + (t.bias || 0) * run), still);
+}
+// True when the target is not where the last jump was heading, because someone moved the video
+const moved = (t, to) => !t.goal || Math.abs(to - t.goal.to - (Date.now() - t.goal.at) / 1000 * t.goal.run) > 1;
+function landed(t, off, to) {
+  if (!t.aimed) return; t.aimed = false; if (moved(t, to)) return;
+  off = (off - t.lead) / t.goal.run;
+  if (Math.abs(off) < 6) t.bias = Math.max(-1, Math.min(6, (t.bias || 0) - off));
+}
+// A new target is followed at once. For the same one, learn from the last landing first, and rest after four tries
+function jump(t, off, to, wait) {
+  const now = Date.now();
+  if (moved(t, to)) t.jumps = 0;
+  else if (t.aimed && !sureOf(t)) return;
+  landed(t, off, to);
+  if (t.jumps >= 4) { if (now < t.jumpRest) return; t.jumps = 0; }
+  t.jumps = (t.jumps | 0) + 1; t.jumpRest = now + 30000; aim(t, to, wait);
+}
+// Players only offer certain speeds and round the rest. Picks the one that closes the gap best, or null when none is left on that side
+const SPEEDS = [.25, .5, .75, 1, 1.25, 1.5, 1.75, 2];
+function pace(off, base, list) {
+  const want = Math.abs(off) > 1.5 ? .5 : .25, miss = r => Math.abs(Math.abs(r - base) - want);
+  const fit = (list?.length ? list : SPEEDS).filter(r => (off < 0 ? r > base : r < base) && Math.abs(r - base) <= .5);
+  return fit.length ? fit.reduce((a, b) => miss(b) < miss(a) ? b : a) : null;
+}
+// Not every answer comes at once, and an ad may refuse, so do not repeat it on every check
+function askRate(t, rate) { const now = Date.now(); if (t.asked?.rate === rate && now < t.asked.at + 2000) return; t.asked = { rate, at: now }; t.api.rate(rate); }
+// Plays slightly faster or slower for exactly as long as the gap needs
+function push(t, off, base, rate) {
+  const a = t.api, far = Math.abs(off), ms = far / Math.abs(rate - base) * 1000;
+  const n = t.nudge = { at: Date.now(), till: Date.now() + ms, base, pace: base - rate };
+  a.rate(rate); setTimeout(() => pushed(t, n, a), ms);
+}
+function pushed(t, n, a = t.api) { if (t.nudge !== n) return; t.nudge = null; if (t.api === a) try { a.rate(n.base); } catch {} }
+// `least`: gaps below this are left alone. `most`: gaps above this are jumped
+function steer(t, to, base = 1, least = .15, most = 4) {
+  const a = t.api, now = Date.now(), free = now > (t.hold || 0);
   const off = t.off = a.where().pos - to, far = Math.abs(off);
   if (!a.moving()) return;
   if (a.rate) {
-    if (far > (/^(local|file)$/.test(t.kind) ? .7 : 4)) { if (free) { hold(2500); t.nudge = null; a.rate(base); a.seek(to + (t.bias || 0)); t.landed = false; } return; }
-    if (t.nudge) {
-      const done = far < .06 || (off < 0) !== (t.nudge.dir < 0);
-      if (done || now - t.nudge.at > 25000) { if (!done) hold(30000); t.nudge = null; a.rate(base); }
-      return;
-    }
-    if (far > .15 && free) { t.nudge = { at: now, dir: off }; a.rate(base * (far > 1.5 ? (off < 0 ? 1.5 : .5) : off < 0 ? 1.25 : .75)); }
-    else if (a.speed() !== base && free) a.rate(base);
+    if (t.nudge && now >= t.nudge.till) pushed(t, t.nudge);
+    // What is left should match the time left. If not, the first reading was wrong or something else moved, so stop and look again
+    else if (t.nudge && sureOf(t) && Math.abs(off - t.nudge.pace * (t.nudge.till - now) / 1000) > .3) pushed(t, t.nudge);
+    if (far > (/^(local|file)$/.test(t.kind) ? .7 : most) + (moved(t, to) ? 0 : Math.min(3, t.jumps | 0)))  // after a jump that missed, changing speed is the better way
+      { if (free) { t.nudge = null; a.rate(base); jump(t, off, to, 2500); } return; }
+    if (t.nudge || !free) return;
+    if (a.speed() !== base) return askRate(t, base);
+    if (!sureOf(t)) return;
+    landed(t, off, to);
+    if (far <= least) { t.pushes = t.jumps = 0; return; }
+    // Four tries without success: rest for a while, unless the gap becomes a different one
+    if (t.pushes >= 4) { if (now < t.rest.till && Math.abs(off - (t.rest.off ??= off)) < .5) return; t.pushes = 0; }
+    if (far < (t.was || 0) * .6) t.pushes = 0;  // it is getting closer
+    // No speed left on that side, or the player ignores it: only a jump helps, and jumps are too coarse for less than this
+    const list = t.seekOnly ? [base] : a.rates?.(), rate = (t.pushes | 0) < 3 ? pace(off, base, list) : null;
+    // At the fastest speed a late player lands a little ahead instead, and then slows down exactly. The same the other way round
+    const lead = rate == null && pace(off, base, list) == null && pace(-off, base, list) != null ? -Math.sign(off) * (.3 * base) : 0;
+    if (rate == null && !lead && far <= .2) { if (t.pushes) { t.pushes = 4; t.rest = { till: now + 30000 }; } return; }
+    t.was = far; t.pushes = (t.pushes | 0) + 1; t.rest = { till: now + 30000 };
+    if (rate == null) { aim(t, to, 2500, false, lead); t.jumps = Math.max(1, t.jumps | 0); } else push(t, off, base, rate);
     return;
   }
   if (!free) return;
-  if (far < .4) { t.fixes = 0; return; }
-  if (t.fixes < 4 || far > 1.5) {
-    if (t.fixes > 0 && far < 6) t.bias = Math.max(-1, Math.min(6, (t.bias || 0) - off));
-    t.fixes = (t.fixes | 0) + 1; hold(3500); a.seek(to + (t.bias || 0));
-  }
+  if (sureOf(t)) landed(t, off, to);
+  if (far < (t.exact > 0 ? .15 : .4)) { t.jumps = 0; if (sureOf(t)) t.exact = 0; return; }
+  if (t.exact > 0) t.exact--;
+  jump(t, off, to, 3500);
 }
 function follow(t) {
   const s = t.sync, a = t.api, now = Date.now();
@@ -2198,7 +2396,7 @@ function follow(t) {
     const shared = !t.isLive || s.end == null || Math.abs(s.end + age - w.end) < 30;
     const to = shared && s.pos != null ? s.pos + run : w.end - s.back - (s.p ? age : 0);
     const off = t.off = w.pos - to, far = Math.abs(off), base = !t.isLive && s.r || 1;
-    if (s.p) { if (!still) a.pause(); t.nudge = null; if (far > .15 && free) { hold(1500); a.seek(to, true); } return; }
+    if (s.p) { if (t.nudge) pushed(t, t.nudge); if (!still) a.pause(); if (far > .15 && free) { hold(1500); a.seek(to, true); } return; }
     if (still) { a.play(); return; }
     t.rewound = s.m === 'at';
     steer(t, to, base);
@@ -2413,7 +2611,7 @@ function groups(list) {
   for (const s of list.split(/\||%7C/i)) { if (!s) more = true; else { if (more && out.length) out[out.length - 1].push(s); else out.push([s]); more = false; } }
   return out;
 }
-function load(h) {
+function load(h, localFiles = []) {
   const m = /^#s=([^&]*)(?:&f=(\d+))?/.exec(h);
   if (!m) return;
   for (const t of tiles.splice(0)) { t.run++; clearTimeout(t.timer); t.api?.stop?.(); t.el.remove(); }
@@ -2423,7 +2621,7 @@ function load(h) {
     try {
       // Old grouped links remain usable: open just the saved selection.
       const choice = Math.max(0, Math.min(group.length - 1, (+choices[i] || 1) - 1));
-      add(decodeURIComponent(group[choice]).replace(/[\s,]/g, encodeURIComponent), true);
+      add(decodeURIComponent(group[choice]).replace(/[\s,]/g, encodeURIComponent), true, localFiles[i]);
     } catch {}
   }
   if (m[2] && tiles.length > 1) focus = tiles[m[2] - 1] || null;
@@ -2435,8 +2633,8 @@ addEventListener('hashchange', () => { if (location.hash !== mine && !joining())
 let toastTimer;
 function toast(text, label, act, ms = 6000) {
   const el = $('toast'); el.hidden = false; el.textContent = text;
-  if (label) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { el.hidden = true; act(); }; el.append(b); }
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  if (label) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { el.hidden = true; b.remove(); act(); }; el.append(b); }
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; el.replaceChildren(); }, ms);
 }
 const shiftAll = by => { if (!locked() && lineup) lineShift(by); tiles.forEach(t => { if (!t.lined) skip(t, by); }); };
 const act = {
@@ -2447,10 +2645,10 @@ const act = {
   back: () => shiftAll(-10),
   clear: () => {
     if (locked() || !tiles.length) return;
-    const was = hash(), n = tiles.length;
+    const was = hash(), n = tiles.length, localFiles = tiles.map(t => t.localFile);
     lineStop(); for (const t of tiles.splice(0)) { t.run++; clearTimeout(t.timer); t.api?.stop?.(); t.el.remove(); }
     focus = null; changed();
-    toast(n > 1 ? `Removed all ${n} streams.` : 'Removed the stream.', 'Undo', () => { if (!guest() && !tiles.length) load(was); });
+    toast(n > 1 ? `Removed all ${n} streams.` : 'Removed the stream.', 'Undo', () => { if (!guest() && !tiles.length) load(was, localFiles); });
   },
   who: () => { $('who').showModal(); who(); },
   chat: () => { opt.chat = $('chat').hidden; changed(); if (opt.chat && $('chat').hidden) toast('Chat opens once a Twitch or live YouTube stream is playing.'); },
@@ -2522,16 +2720,33 @@ addEventListener('keydown', e => {
 });
 addEventListener('pointerdown', e => { if (!$('opts').contains(e.target)) $('opts').open = false; });
 {
-  const g = $('grip'), set = v => { store.set('sized', true); opt.rail = Math.min(.5, Math.max(.1, v)); layout(false, true); };
+  const g = $('grip'), set = v => {
+    if (!sized) { sized = true; store.set('sized', true); }
+    const rail = Math.min(.5, Math.max(.1, v));
+    if (rail === opt.rail) return;
+    opt.rail = rail; layout(false, true);
+  };
+  let raf = null, last = null;
+  // Read the stage once per frame, even on high polling-rate mice.
+  function flushDrag() {
+    raf = null;
+    const b = stage.getBoundingClientRect(), x = (last - b.left) / b.width;
+    last = null;
+    if (b.width) set(opt.side === 'right' ? 1 - x : x);
+  }
   g.onpointerdown = e => { g.setPointerCapture(e.pointerId); stage.classList.add('busy'); };
-  let raf;
   g.onpointermove = e => {
     if (!g.hasPointerCapture(e.pointerId)) return;
-    const b = stage.getBoundingClientRect(), x = (e.clientX - b.left) / b.width;
-    cancelAnimationFrame(raf); raf = requestAnimationFrame(() => set(opt.side === 'right' ? 1 - x : x));
+    last = e.clientX;
+    if (raf == null) raf = requestAnimationFrame(flushDrag);
+  };
+  // After a quick drag, Firefox sends the click to whatever is under the pointer, which would make that video the large one
+  g.onpointerup = () => {
+    const stop = e => e.stopPropagation();
+    addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => removeEventListener('click', stop, true), 50);
   };
   g.ondblclick = () => { opt.rail = null; changed(); };
-  g.onlostpointercapture = () => { stage.classList.remove('busy'); store.set('opt', opt); };
+  g.onlostpointercapture = () => { if (last != null) { cancelAnimationFrame(raf); flushDrag(); } stage.classList.remove('busy'); store.set('opt', opt); };
   g.onkeydown = e => {
     const d = { ArrowLeft: -.02, ArrowRight: .02 }[e.key];
     if (d) { e.preventDefault(); set((opt.rail ?? .24) + (opt.side === 'right' ? -d : d)); store.set('opt', opt); }

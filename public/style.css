@@ -61,6 +61,7 @@ main{flex:1;display:flex;min-height:0}
 .strip input::-moz-range-track{height:9px;border-radius:5px;background:var(--fill)}
 .strip input::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-4.5px;border-radius:50%;background:var(--ink)}
 .strip input::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:var(--ink)}
+.chapter::before{content:"Chapters ▾"}.mid .chapter::before{content:"☷"}  /* its width follows the tile at once, so it never moves under the pointer */
 .vol{width:92px;flex:none;margin:0 2px 0 6px}.strip output{font-size:14px;font-variant-numeric:tabular-nums;min-width:42px;text-align:right;margin-right:4px}
 @media(hover:hover){.tile:not(:hover,:focus-within) :is(.q,.time .now:is(:disabled,.on)){display:none}.tile:not(:hover,:focus-within) .time{flex:none}}
 .tile:not(.wide):is(:hover,:focus-within) .strip:has(.time:not([hidden])) b{display:none}
