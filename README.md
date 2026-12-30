@@ -65,7 +65,11 @@ Settings are in `public/config.js`. All are optional.
 | `twitch` | Rewinding Twitch, live status | Client ID from the [Twitch console](https://dev.twitch.tv/console/apps/create), with the site's address as redirect URL |
 | `youtube` | YouTube live status | YouTube Data API key, limited to the site's address |
 
+Samecast is made for current desktop versions of Chrome, Edge, Brave and Firefox (128 or newer).
+
 For optional advanced synchronization or sound matching, open `chrome://extensions`, turn on Developer mode and load the `companion` folder. Start the video, then click the extension button on that original page to add it to Samecast. If a frame needs permission, click the button again on the same page. A new page may take a moment to appear while the extension checks for video.
+
+In Edge and Brave the page is `edge://extensions` or `brave://extensions`. In Firefox, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and pick `manifest.json`. Firefox removes temporary add-ons when it closes.
 
 ## Deploying this update
 
@@ -121,3 +125,50 @@ Deploy the rooms Worker first so it can answer the new connection checks. Then u
 - A guest waking from a long timer delay sends one connection check. Recovery time depends on how often the browser schedules the tab.
 
 The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion and refresh the Samecast and player tabs.
+
+### Version 2.6.0 — precise line-up
+
+- Player positions are measured more exactly during a line-up, so players that are already together are left alone, and gaps from 0.05 s are closed by playing slightly faster or slower for a moment instead of jumping. Twitch can only jump, so gaps under 0.12 s are left there. Samecast learns how late each player lands after a jump and aims ahead.
+- A player keeps its size while you resize, and gets its full sharpness back once you are done.
+- m3u8 playlists use the same player in every browser. Live ones can jump to live in Chrome again.
+- With many players on a small screen, the small ones get another column instead of shrinking.
+- The Chapters button no longer moves under the pointer. The companion needs Firefox 128 and is louder above 100% there.
+
+### Version 2.6.1
+
+- Corrections use the speeds the player really offers, and are also exact at 2x.
+- A failed small correction no longer blocks a later large one.
+- Removing the live stream that a group follows frees the others.
+- Fixes for choosing a local file again, selecting streams for a line-up, saving the divider and cancelling a sound match.
+
+### Version 2.6.2
+
+- Slow players no longer jump again and again: Samecast learns how long each one loads before it tries again.
+- Paused copies follow every new position, and the others wait while the followed video loads.
+- Watch parties send no extra updates at other speeds.
+
+### Version 2.6.3
+
+- Waiting copies stay paused during a group rewind until the main player recovers.
+- Paused Twitch recordings follow seeks. Reloading a recording restores the latest pause or play choice.
+- Duplicate YouTube videos use a shared playback speed. If a player ignores the request, Line Up tries normal speed and stops with a message if the players still disagree.
+- Undo keeps separate local files even when their names and sizes match.
+
+### Version 2.6.4
+
+- Pressing back several times on a live Twitch stream opens its recording once, at the right place.
+- The last chosen speed counts, also when an earlier one is still being applied.
+- A local file that was chosen before is not asked for again.
+
+### Version 2.6.5
+
+- Changing the main video's speed cancels temporary corrections at the old speed. Buffering no longer consumes retries.
+- Rewinding a paused live stream keeps it paused. Mixed groups stop retrying a paused seek after three attempts per target.
+- Separate local file selections with identical metadata require confirmation when restored without their original file objects.
+- Divider drags process the latest pointer position once per frame and save the final position on release.
+
+### Version 2.6.6
+
+- In Firefox, a quick drag of the divider no longer swaps the large and small videos, which also made them blink.
+
+The rooms Worker is unchanged. All playback changes since 2.6.4 are in public/app.js. The companion version matches this release. From 2.5.8, update the site and companion files, reload the extension and refresh the Samecast tab.
