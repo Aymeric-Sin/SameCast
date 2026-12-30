@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Samecast companion",
-  "version": "2.5.8",
+  "version": "2.6.6",
   "description": "For Samecast: volume up to 300%, lining streams up by sound, and keeping players and streaming sites in time with your friends.",
   "content_scripts": [
     {
@@ -36,7 +36,12 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "booster@samecast.local",
-      "strict_min_version": "121.0"
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
   },
   "permissions": [

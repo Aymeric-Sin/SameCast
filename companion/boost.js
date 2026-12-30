@@ -6,10 +6,11 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
   let ctx = null, gain = 1, busy = false;
 
   // gain → limiter → trim. The limiter stops clipping, trim removes the make-up gain browsers add to it
-  const LIMIT = -2, RATIO = 20;
+  // Firefox's limiter reacts harder and longer to the same sound, so it starts later and lets go sooner there
+  const MILD = /Firefox\//.test(navigator.userAgent), LIMIT = MILD ? 0 : -2, RATIO = 20;
   const chain = c => {
     const g = c.createGain(), l = c.createDynamicsCompressor(), trim = c.createGain();
-    l.threshold.value = LIMIT; l.knee.value = 0; l.ratio.value = RATIO; l.attack.value = .001; l.release.value = .12;
+    l.threshold.value = LIMIT; l.knee.value = 0; l.ratio.value = RATIO; l.attack.value = MILD ? .003 : .001; l.release.value = MILD ? .05 : .12;
     trim.gain.value = 10 ** (.6 * (LIMIT - LIMIT / RATIO) / 20);
     g.connect(l).connect(trim).connect(c.destination);
     return g;
@@ -74,16 +75,18 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
     const tell = m => window.parent.postMessage({ mvHeard: { id, ...m } }, around);
     if (ear) ear();
     const v = [...document.querySelectorAll('video')].find(v => !v.paused) || document.querySelector('video');
-    let c;
+    let c, p, media, on = true;
+    // Works at any moment, also while the sound is still being set up
+    const stop = ear = () => { if (!on) return; on = false; if (ear === stop) ear = null; if (p) p.onaudioprocess = null; media?.getTracks().forEach(t => t.stop()); c?.close().catch(() => {}); };
     try {
-      const grab = v.captureStream || v.mozCaptureStream, media = grab.call(v), track = media.getAudioTracks()[0];
+      const grab = v.captureStream || v.mozCaptureStream; media = grab.call(v); const track = media.getAudioTracks()[0];
       if (!track) throw new Error('no sound track');
       c = new AudioContext(); await Promise.race([c.resume(), new Promise(r => setTimeout(r, 1500))]);
+      if (!on) return;
       if (c.state !== 'running') throw new Error('needs a click first');
-      const src = c.createMediaStreamSource(new MediaStream([track])), p = c.createScriptProcessor(HOP, 1, 1), hush = c.createGain(); hush.gain.value = 0;
+      p = c.createScriptProcessor(HOP, 1, 1); const src = c.createMediaStreamSource(new MediaStream([track])), hush = c.createGain(); hush.gain.value = 0;
       const buf = new Float32Array(N), edges = Array.from({ length: BANDS + 1 }, (_, i) => Math.round(150 * (7000 / 150) ** (i / BANDS) / c.sampleRate * N));
       let n = 0, zero = Infinity, out = [], from = 0;
-      const stop = ear = () => { p.onaudioprocess = null; ear = null; track.stop(); c.close(); };
       p.onaudioprocess = e => {
         buf.copyWithin(0, HOP); buf.set(e.inputBuffer.getChannelData(0), N - HOP); n++;
         zero = Math.min(zero, performance.timeOrigin + performance.now() - n * HOP / c.sampleRate * 1000);  // the least delayed call gives the true clock
@@ -94,7 +97,7 @@ if (window.parent === window.top && window !== window.top && SITES.includes(arou
         if (done) stop();
       };
       src.connect(p); p.connect(hush); hush.connect(c.destination);
-    } catch (e) { c?.close(); tell({ error: e.message }); }
+    } catch (e) { if (on) { stop(); tell({ error: e.message }); } }
   }
   addEventListener('message', e => {
     const x = e.source === window.parent && e.origin === around && e.data && e.data.mvListen;
