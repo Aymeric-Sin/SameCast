@@ -167,6 +167,15 @@ The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion
 - Separate local file selections with identical metadata require confirmation when restored without their original file objects.
 - Divider drags process the latest pointer position once per frame and save the final position on release.
 
+### Version 2.6.36
+
+- When a Twitch recording finishes, SameCast closes its player to prevent Twitch from starting another recording. Replay or rewind loads the original recording again.
+- A paused Twitch recording stays paused after host refresh. For the first five seconds, use SameCast’s Play control to resume because Twitch may undo the pause during startup.
+- Paused seeks update the shared position immediately. Once Twitch reports a changed position, returning to the old timestamp no longer reuses a stale seek.
+- The server test command reports a missing or empty test folder as an error.
+- Line Up closes when fewer than two streams remain.
+- Twitch directory and category links now explain which links work instead of opening a channel named directory.
+
 ### Version 2.6.34
 
 - Watch Together remembers when a YouTube video or Twitch recording reported its end before the host refreshed. Guests stay at the end while the host player waits just before it.
