@@ -70,7 +70,14 @@ main{flex:1;display:flex;min-height:0}
 .stats{margin:0;font:12px/1 Onest,sans-serif;font-variant-numeric:tabular-nums;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;padding:0 8px}
 .tile:is(:hover,:focus-within) .strip:has(.time:not([hidden])) .stats{display:none}
 .note{position:absolute;left:10px;right:10px;bottom:14px;margin:auto;width:fit-content;max-width:calc(100% - 20px);background:#000000cc;padding:9px 13px;border-radius:8px}.note button{margin-left:8px;height:30px;background:#ffffff33;color:#fff}
-.strip .note{position:static;margin:0;flex:1;background:none;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}.strip:has(.note:not([hidden])) b{display:none!important}
+.strip .note{position:static;margin:0;flex:1;background:none;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}.strip .note:has(button){display:flex;align-items:center;min-width:62px;flex:0 1 auto}
+.strip:has(.note button){container-type:inline-size}
+.strip:has(.note button) .time{flex:1 0 auto}
+.strip:has(.note button) .time input{width:32px;min-width:32px}
+@container (width < 790px){.strip:has(.note button) .now{display:none}}
+.tile.tiny .strip:has(.note button){padding:0 1px;gap:0}
+.tile.tiny .strip:has(.note button) button[data-k]{min-width:28px;padding:0 4px}
+.strip .note span{overflow:hidden;text-overflow:ellipsis}.tile.tiny .strip:has(.note button) .time{display:none}.strip .note button{order:-1;height:28px;margin:0 8px 0 0;background:#ffffff33}.strip:has(.note:not([hidden])) b{display:none!important}
 .drop{--bar:var(--line)}.busy iframe{pointer-events:none}
 #grip{position:absolute;width:8px;height:auto;padding:0;background:none!important;border-radius:0;cursor:col-resize;touch-action:none;z-index:5}
 #grip::after{content:"";position:absolute;inset:calc(50% - 24px) 2px;border-radius:2px;background:var(--ink);opacity:.38;transition:.18s}#grip:is(:hover,:active,:focus-visible)::after{inset-block:calc(50% - 44px);opacity:1}

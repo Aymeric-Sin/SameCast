@@ -207,8 +207,8 @@ async function mount(t) {
     t.cold = t.kind === 'twvod' && !awake();
     const p = bare(() => new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(from ? { time: Math.floor(from) + 's' } : {}) }));
     const T = Twitch.Player, on = (e, f) => p.addEventListener(e, () => live() && !disposed && f());
-    const go = () => { t.want = true; t.staying = 0; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
-    let disposed = false;
+    const go = () => { t.want = true; if (pausedByApp) settling = 0; pausedByApp = false; t.staying = 0; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
+    let disposed = false, pausedByApp = false, settling = 0;
     // Twitch can undo a pause during startup.
     const hold = () => {
       const until = t.staying = Date.now() + 5000;
@@ -228,7 +228,7 @@ async function mount(t) {
           if (t.past) { t.past = null; p.setChannel(t.ref); go(); }
           else { p.pause(); setTimeout(() => live() && go(), 150); }
         },
-        ended: () => !!t.over, paused: () => t.past?.want != null ? !!t.past.stay : !t.hid && p.isPaused(), moving: () => t.past?.want == null && !p.isPaused(),
+        ended: () => !!t.over, paused: () => t.past?.want != null ? !!t.past.stay : (pausedByApp && Date.now() < t.staying) || (!t.hid && p.isPaused()), moving: () => t.past?.want == null && !p.isPaused(),
         // A paused recording keeps reporting the position from before a jump
         time: () => {
           const at = p.getCurrentTime() || 0;
@@ -244,8 +244,12 @@ async function mount(t) {
         seek(x, stay) {
           if (t.kind !== 'tw') {
             t.finishedBack = t.over = false; t.quiet = Date.now() + 5000;
+            if (stay) { pausedByApp = true; settling = Date.now() + 60000; t.hid = t.want = false; }
             t.sought = stay ? { from: p.getCurrentTime() || 0, to: x } : null;
-            p.seek(x); if (!stay) go(); return;
+            p.seek(x);
+            if (!stay) go();
+            else if (!p.isPaused()) t.api.pause();
+            return;
           }
           t.quiet = Date.now() + 5000; t.halt = null;
           // Still opening the recording: change where it starts instead of opening it again for every press
@@ -258,6 +262,7 @@ async function mount(t) {
         },
         pause: () => {
           if (t.past?.want != null) { t.past.stay = true; return; }
+          if (t.kind === 'twvod') pausedByApp = true;
           t.asked = Date.now(); t.hid = t.want = false; p.pause();
         },
         play: () => { if (t.past) t.past.stay = false; go(); }, stuck: () => p.isPaused(), again: () => p.play(),
@@ -282,6 +287,18 @@ async function mount(t) {
     });
     on(T.PLAYING, () => {
       const pause = t.restorePaused, staying = Date.now() < (t.staying || 0);
+      // A restored pause can be undone late. Ordinary playback only needs
+      // protection during initial startup, measured from the first frame.
+      if (!t.playing && !pausedByApp) settling = Date.now() + (pause ? 60000 : 5000);
+      // Twitch may restart after the startup retries expire. SameCast play
+      // clears the pause in go(). A click on Twitch's own play focuses its frame.
+      // Media keys and picture-in-picture do not, so accept them once the guard expires.
+      if (pausedByApp) {
+        if (staying || Date.now() < settling && document.activeElement !== t.fit.querySelector('iframe')) {
+          t.asked = Date.now(); p.pause(); return;
+        }
+        pausedByApp = false; settling = 0;
+      }
       if (!staying) { t.over = false; if (t.playing) t.finishedBack = false; }
       t.hid = false; t.tries = 0;
       started();
@@ -299,6 +316,8 @@ async function mount(t) {
       clock(t);
     });
     on(T.PAUSE, () => {
+      // A late acknowledgement of our pause is never an overlay interruption.
+      if (pausedByApp) { clock(t); return; }
       // Paused by Twitch, not by a person
       if (Date.now() - (t.asked || 0) > 1500 && Date.now() > (t.quiet || 0) && !document.hidden && !t.over && (Date.now() - (t.covered || 0) < 1500 || document.activeElement !== t.fit.querySelector('iframe'))) { t.hid = true; t.tries = 0; return; }
       if (Date.now() > (t.quiet || 0)) t.want = false;
@@ -338,7 +357,8 @@ async function mount(t) {
         if (!guest()) {
           const b = document.createElement('button');
           b.type = 'button'; b.textContent = 'Replay'; b.onclick = () => toggle(t);
-          t.noteEl.append(' ', b);
+          const label = document.createElement('span'); label.textContent = t.noteEl.textContent;
+          t.noteEl.textContent = ''; t.noteEl.append(label, b);
         }
         clock(t); paint();
         return;
