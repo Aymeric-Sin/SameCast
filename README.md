@@ -167,6 +167,23 @@ The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion
 - Separate local file selections with identical metadata require confirmation when restored without their original file objects.
 - Divider drags process the latest pointer position once per frame and save the final position on release.
 
+### Version 2.6.40
+
+- On finished Twitch recordings, the timestamp hides when space is tight so that Replay and the remaining controls stay clickable.
+- External playback controls work after five seconds of normal startup. A paused restore or paused seek still guards against unexpected playback for up to a minute. Press Play in SameCast to resume immediately and clear that guard.
+
+### Version 2.6.39
+
+- After pausing a Twitch recording in SameCast, media keys, browser media controls and picture-in-picture can play it again. During the first minute after it opens or is moved while paused, use SameCast’s or Twitch’s Play button.
+- On a finished Twitch recording, the time no longer runs over the volume slider when the controls appear.
+
+### Version 2.6.38
+
+- A finished Twitch recording keeps Replay visible when the other controls appear on hover. On narrow tiles, the Replay button takes priority over the time controls.
+
+- Twitch recordings remember a pause when Twitch sends late playback events after a host refresh or seek. During the first five seconds after a paused restore, use SameCast’s Play button to resume.
+- Added regression tests for delayed Twitch events, paused seeks, guest updates and intentional playback.
+
 ### Version 2.6.36
 
 - When a Twitch recording finishes, SameCast closes its player to prevent Twitch from starting another recording. Replay or rewind loads the original recording again.
