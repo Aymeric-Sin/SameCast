@@ -120,6 +120,7 @@ function frame(src, sandbox) {
 }
 async function mount(t) {
   resetChapters(t);
+  if (!t.restorePaused) t.finishedBack = false;
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
@@ -175,7 +176,7 @@ async function mount(t) {
             if (end !== t.end) { t.end = end; t.endAt = Date.now(); }
             return { pos: fine(t), start: g.seekableStart || 0, end: t.isLive ? end + (Date.now() - t.endAt) / 1000 : end, locked: g.allowSeeking === false };
           },
-          seek(x, stay) { t.rewound = true; t.toLive = (t.toLive | 0) + 1; if (t.fast || t.isLive) { t.fast = false; y.setPlaybackRate(1); } y.seekTo(x, true); if (!stay) y.playVideo(); },
+          seek(x, stay) { t.finishedBack = false; t.rewound = true; t.toLive = (t.toLive | 0) + 1; if (t.fast || t.isLive) { t.fast = false; y.setPlaybackRate(1); } y.seekTo(x, true); if (!stay) y.playVideo(); },
           speed: () => y.getPlaybackRate(), rates: () => y.getAvailablePlaybackRates?.(),
           pause: () => y.pauseVideo(), play: () => y.playVideo(),
           rate: x => { if (y.getPlaybackRate() !== x) y.setPlaybackRate(x); },
@@ -190,7 +191,7 @@ async function mount(t) {
       onStateChange(e) {
         if (!live()) return;
         if (t.chapters && y.getVideoData?.()?.video_id !== t.chapters.id) resetChapters(t);
-        if (e.data === 1) { const d = y.getVideoData?.() || {}; name(t, d.title); t.isLive = t.kind === 'ytlive' || !!d.isLive; t.room = d.isLive === false ? null : d.video_id || (t.kind === 'yt' ? t.ref : null); started(); loadChapters(t,d.video_id || (t.kind === 'yt' ? t.ref : '')); chat(); } },
+        if (e.data === 1) { if (t.playing) t.finishedBack = false; const d = y.getVideoData?.() || {}; name(t, d.title); t.isLive = t.kind === 'ytlive' || !!d.isLive; t.room = d.isLive === false ? null : d.video_id || (t.kind === 'yt' ? t.ref : null); started(); loadChapters(t,d.video_id || (t.kind === 'yt' ? t.ref : '')); chat(); } },
       onAutoplayBlocked() { if (live()) { t.playing = false; say(t, 'Your browser blocked autoplay. Press play.'); paint(); } },
       onError(e) { if (live()) { t.playing = false; say(t, why[e.data] || 'YouTube could not play this video.', t.url, e.data === 101 || e.data === 150); paint(); } }
     } }));
@@ -220,7 +221,7 @@ async function mount(t) {
           return { start: 0, end, pos: t.past ? t.past.want ?? fine(t) : t.halt ? (t.halt.at - (t.cast?.t0 || 0)) / 1000 - t.halt.lag : end - (t.lag || 0) };
         },
         seek(x, stay) {
-          if (t.kind !== 'tw') { t.over = false; t.quiet = Date.now() + 5000; p.seek(x); if (!stay) go(); return; }
+          if (t.kind !== 'tw') { t.finishedBack = t.over = false; t.quiet = Date.now() + 5000; p.seek(x); if (!stay) go(); return; }
           t.quiet = Date.now() + 5000; t.halt = null;
           // Still opening the recording: change where it starts instead of opening it again for every press
           if (t.past?.want != null && Date.now() - t.past.at < 8000) { Object.assign(t.past, { want: Math.max(0, x), stay: !!stay, off: 1 }); if (!stay) go(); return; }
@@ -255,6 +256,7 @@ async function mount(t) {
       t.before = t.low = null; t.hid = false; t.tries = t.asked = 0; t.ready = Date.now(); go();
     });
     on(T.PLAYING, () => {
+      if (t.playing) t.finishedBack = false;
       t.hid = t.over = false; t.tries = 0;
       started();
       if (t.kind === 'tw') { t.isLive = true; if (token() && !guest()) recording(t).catch(() => {}); }
@@ -335,12 +337,13 @@ async function mount(t) {
     const v = document.createElement('video');
     Object.assign(v, { controls: true, muted: true, autoplay: true, playsInline: true });
     box(v);
-    let hls, src;
+    let hls, src, restoredEnd = false;
+    const atEnd = () => restoredEnd && v.paused && v.currentTime >= v.duration - .01;
     const bad = () => { if (!live()) return; waiting = false; t.api.recovering = false; if (!guest() && t.from) { Object.assign(t, parse('window:' + t.from), { from: null }); name(t); mount(t); changed(); } else if (live()) { t.playing = false; if (own) say(t, 'Your browser cannot play this file. MP4 with H.264 video, WebM and MP3 work everywhere.'); else say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
     // What was playing works, so a network error is the connection and not the file
     let had = false, tries = 0, waiting = false, rest = false, at = 0;
     // A browser that loses the connection may pause the video or put it at 0 by itself, so these come from before
-    v.addEventListener('play', () => { rest = false; }); v.addEventListener('pause', () => { if (!v.error) rest = true; });
+    v.addEventListener('play', () => { rest = restoredEnd = false; }); v.addEventListener('pause', () => { if (!v.error) rest = true; });
     for (const e of ['timeupdate', 'seeking']) v.addEventListener(e, () => { if (!v.error && v.readyState) at = v.currentTime; });
     const lost = () => {
       if (!live() || waiting) return;
@@ -356,7 +359,9 @@ async function mount(t) {
         waiting = false;
         if (hls) return hls.startLoad();
         // Some browsers keep playing buffered frames even after reporting the network error.
-        if (tries === 1 && v.currentTime > t.back) t.back = v.currentTime;
+        // Firefox puts a video that lost its connection at its very end instead.
+        if (tries === 1 && v.currentTime > t.back && !(v.currentTime >= v.duration)) t.back = v.currentTime;
+        v.autoplay = true;  // a finished file restored on refresh had autoplay disabled
         v.load();
       }, 5000);
     };
@@ -364,16 +369,20 @@ async function mount(t) {
       if (!live()) return;
       t.el.classList.toggle('tune', !v.videoWidth);
       if (!Number.isFinite(v.duration)) return;
+      // A paused seek to the end can land one frame early and never fire playing.
+      restoredEnd = !!t.restorePaused && t.back === v.duration && v.duration > 0;
+      if (restoredEnd) { v.autoplay = false; v.pause(); }
       if (t.back) v.currentTime = t.back;
       Object.assign(t.api, {
-        ended: () => v.ended, time: () => v.currentTime, moving: () => !v.paused && !v.seeking && v.readyState > 2, speed: () => v.playbackRate, rate: x => { if (v.playbackRate !== x) v.playbackRate = x; },
-        where: () => ({ start: 0, end: v.duration, pos: v.currentTime }), seek(x, stay) { v.currentTime = Math.max(0, Math.min(x, v.duration - .1)); if (!stay) v.play().catch(() => {}); }
+        ended: () => v.ended || atEnd(), time: () => v.currentTime, moving: () => !v.paused && !v.seeking && v.readyState > 2, speed: () => v.playbackRate, rate: x => { if (v.playbackRate !== x) v.playbackRate = x; },
+        where: () => ({ start: 0, end: v.duration, pos: atEnd() ? v.duration : v.currentTime }), seek(x, stay) { v.currentTime = Math.max(0, Math.min(x, v.duration - .1)); if (!stay) v.play().catch(() => {}); }
       });
+      if (restoredEnd) started();
     };
     t.api = {
       mute: m => { v.muted = m; }, muted: () => v.muted, volume: x => { v.volume = x / 100; },
       // While a lost file loads again, pausing it would cancel its start. started() applies the pause instead
-      paused: () => v.paused, pause: () => { if (!t.api.recovering || v.error) v.pause(); }, play: () => v.play().catch(() => {}),
+      paused: () => v.paused, pause: () => { if (!t.api.recovering || v.error) v.pause(); }, play: () => { if (atEnd()) v.currentTime = 0; v.play().catch(() => {}); },
       live() { if (hls?.liveSyncPosition) v.currentTime = hls.liveSyncPosition; v.play().catch(() => {}); },
       stats() {
         const q = v.getVideoPlaybackQuality?.(), b = v.buffered;
@@ -381,7 +390,8 @@ async function mount(t) {
       },
       stop() { hls?.destroy(); v.onerror = null; v.removeAttribute('src'); v.load(); if (src) URL.revokeObjectURL(src); t.el.classList.remove('tune'); }
     };
-    v.onplaying = () => { if (!live()) return; had = true; if (!hls) { tries = 0; t.api.recovering = false; } started(); }; for (const e of ['play', 'pause', 'seeked']) v.addEventListener(e, () => { if (live() && t.playing) { clock(t); poke(); } });
+    // Firefox can still report playing after the error. Only what plays after loading again counts
+    v.onplaying = () => { if (!live() || !hls && waiting) return; had = true; if (!hls) { tries = 0; t.api.recovering = false; } started(); }; for (const e of ['play', 'pause', 'seeked']) v.addEventListener(e, () => { if (live() && t.playing) { clock(t); poke(); } });
     if (own) { v.onerror = bad; v.src = src = URL.createObjectURL(file); }
     else if (/\.m3u8$/i.test(new URL(t.ref).pathname) && window.MediaSource) {  // also where the browser says it can play these itself: that player fails on more broadcasts and cannot jump to live
       try { await lib('https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js', 'sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2'); } catch { if (!live()) return; if (!v.canPlayType('application/vnd.apple.mpegurl')) return bad(); v.onerror = bad; v.src = t.ref; return; }
@@ -722,7 +732,14 @@ async function skip(t, by) {
   return seek(t, t.api.where().pos + by);
 }
 async function toggle(t, want) {
-  if (locked() || !t.api?.pause || !t.playing) return;
+  if (locked()) return;
+  if (t.api?.recovering) {  // not playing now, but it can still be told how to come back
+    if (lineup && t.lined) return linePause(!lineup.still);
+    t.restorePaused = !t.restorePaused;
+    if (t.restorePaused) t.api.pause();
+    return pauseLook();
+  }
+  if (!t.api?.pause || !t.playing) return;
   if (lineup && t.lined && want !== true && ended(t)) {
     const group = tiles.filter(o => o.lined);
     if (group.every(ended)) {
@@ -741,6 +758,7 @@ async function toggle(t, want) {
     t.api.pause();
     if (t.kind === 'tw' && !t.past && !token()) toast('Paused. Without Twitch connected in Settings, it will resume at live.');
   } else if (t.kind === 'tw' && !t.past && t.halt && t.cast && Date.now() - t.halt.at > 2000) t.api.seek(t.api.where().pos);
+  else if (t.finishedBack && ended(t)) t.api.seek(0, false);
   else t.api.play();
   poke(); setTimeout(() => clock(t), 300);
 }
@@ -1232,7 +1250,11 @@ function add(text, restoring, localFile, place) {
     if (info.error) { bad.push(info.error); continue; }
     if (tiles.length >= MAX) { bad.push(`${MAX} streams is the limit.`); break; }
     const t = make(info);
-    if (place) [t.back, t.restorePaused] = place;
+    if (place) {
+      [t.back, t.restorePaused] = place;
+      t.finishedBack = place[3] === true;
+      if (place[2]) t.sid = place[2];  // guests keep this player mounted while the host reloads
+    }
     if (info.kind === 'local') t.localFile = localFile ? remember(t.ref, localFile) : chosen.get(t.ref);
     if (/^(other|file|embed)$/.test(info.kind)) { const h = new URL(info.kind === 'embed' ? info.ref : info.url).host; if (restoring) t.ask = h; else trust(h); }
     tiles.push(t); stage.append(t.el); n++;
@@ -1654,6 +1676,7 @@ function linePause(still) {
   if (!still && lineup.ref) return lineStop();
   for (const t of tiles) if (t.lined) {
     t.pausedTarget = null;
+    if (t.api?.recovering) t.restorePaused = still;  // it joins the others once it is back, and must not start or stop them then
     if (t.nudge) pushed(t, t.nudge);
     try {
       const target = lineup.e + t.trim - t.epoch;
@@ -2313,6 +2336,7 @@ function whereIs(t) {
     if (!a.where) return { m: 'free', p };
     const w = a.where(), tw = t.kind === 'tw';
     if (!w) return { m: 'free', p };
+    if (t.finishedBack && ended(t)) return { m: 'at', p: true, pos: w.end, d: w.end, r: 1 };
     if (t.isLive && !p && !(tw ? t.past || t.halt : t.rewound)) return { m: 'live', p, cast: t.cast, pos: tw ? null : w.pos, end: tw ? null : w.end, back: tw ? null : w.end - w.pos, lag: tw ? t.lag : null };
     return { m: 'at', p, pos: tw && !t.cast ? null : w.pos, back: t.isLive && !tw ? w.end - w.pos : null, end: t.isLive && !tw ? w.end : null, past: !!t.past, cast: t.cast, r: t.isLive ? null : a.speed?.(), d: t.isLive ? null : w.end };
   } catch { return null; }
@@ -2520,6 +2544,7 @@ const pastEnd = (t, to) => { const end = t.isLive || t.kind === 'tw' ? 0 : t.api
 function ended(t) {
   if (!t.api?.where || t.isLive || t.kind === 'tw') return false;
   const w = t.api.where();
+  if (t.finishedBack && w.end > 0 && w.pos >= w.end - 3 && t.api.paused()) return true;
   // The player's own word counts, but it can be late after a jump
   if (t.api.ended?.() && w.pos > w.end - 3) return true;
   if (t.api.ended && !t.parked) return false;
@@ -2718,20 +2743,34 @@ function resumeHost() {
 const spot = t => {
   if (!/^(yt|twvod|file|local)$/.test(t.kind) || t.isLive) return null;
   const s = whereIs(t);
-  if (!s) return t.back != null ? [t.back, !!t.restorePaused] : null;
+  if (!s) {
+    if (t.back == null) return null;
+    return t.finishedBack ? [t.back, true, true] : [t.back, !!t.restorePaused];
+  }
+  if (s.m === 'at' && s.p && s.d > 0 && s.pos === s.d && (t.kind === 'file' || t.kind === 'local')) return [s.d, true];
+  // Remember an actual end separately from a user pause at the same frame.
+  if ((t.kind === 'yt' || t.kind === 'twvod') && s.m === 'at' && s.p && s.d > 0 && s.pos > s.d - 3 &&
+      (t.finishedBack || t.api?.ended?.())) return [Math.max(0, s.d - 2), true, true];
+  // A YouTube player cannot open at its very end. It waits just before it instead of starting over for everyone
+  if (s.m === 'at' && s.p && s.d > 0 && s.pos >= s.d - .05 && t.kind === 'yt') return [Math.max(0, s.d - 2), true];
   if (s.m !== 'at' || !Number.isFinite(s.pos) || s.pos < 0 || (s.d > 0 && s.pos >= s.d)) return null;
   return [s.pos, !!s.p];
 };
 const places = h => {
   try {
     const v = JSON.parse(sessionStorage.getItem('mv.host'));
-    if (v?.page === h && Array.isArray(v.at)) return v.at.map(x =>
-      Array.isArray(x) && Number.isFinite(x[0]) && x[0] >= 0 ? [x[0], !!x[1]] : null);
+    if (v?.page === h && Array.isArray(v.at)) return v.at.map((x, i) => {
+      const id = v.ids?.[i], known = typeof id === 'string' && id;
+      // A live stream has no position to restore, but guests keep its player too
+      if (!Array.isArray(x) || !Number.isFinite(x[0]) || x[0] < 0) return known ? [null, false, id] : null;
+      if (x[2] === true && x[1]) return [x[0], true, known || null, true];
+      return known ? [x[0], !!x[1], id] : [x[0], !!x[1]];
+    });
   } catch {}
   return [];
 };
 addEventListener('pagehide', () => {
-  try { const v = JSON.parse(sessionStorage.getItem('mv.host')); if (v && net?.role === 'host') keep({ ...v, page: location.hash, at: tiles.map(spot) }); } catch {}
+  try { const v = JSON.parse(sessionStorage.getItem('mv.host')); if (v && net?.role === 'host') keep({ ...v, page: location.hash, at: tiles.map(spot), ids: tiles.map(t => t.sid) }); } catch {}
   const p = net?.peer; clearInterval(net?.beatTimer); clearInterval(net?.fineTimer); net = null; try { p?.destroy(); } catch {}  // net first, or closing connections announces guests as leaving
 });
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
@@ -2960,7 +2999,7 @@ addEventListener('keydown', e => {
     const i=chapterIndex(rows,t.api.where().pos), row=rows[Math.max(0,i+(e.key===']'?1:-1))];
     e.preventDefault(); if (row) seek(t,row.at); return;
   }
-  if (e.key === ' ' && big && !e.target.matches('button,summary')) { e.preventDefault(); if (e.shiftKey) act.pause(); else toggle(big); return; }
+  if (e.key === ' ' && big && (e.shiftKey || !e.target.matches('button,summary'))) { e.preventDefault(); if (e.shiftKey) act.pause(); else toggle(big); return; }
   const by = { ArrowLeft: -10, ArrowRight: 10 }[e.key];
   if (by && big && !e.target.matches('[role=separator]')) { e.preventDefault(); if (e.shiftKey) shiftAll(by); else skip(big, by); return; }
   if (/^[1-9]$/.test(e.key)) { if (tiles[e.key - 1]) setFocus(tiles[e.key - 1]); return; }
