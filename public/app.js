@@ -48,6 +48,7 @@ function parse(raw) {
   if (h === 'clips.twitch.tv' && /^[\w-]+$/.test(p[0] || '')) return ok('twclip', p[0], 'Twitch clip', 'https://clips.twitch.tv/' + p[0]);
   if (h === 'player.twitch.tv' && /^\w+$/.test(q.get('channel') || '')) return ok('tw', q.get('channel').toLowerCase(), q.get('channel'), 'https://www.twitch.tv/' + q.get('channel'));
   if (h === 'twitch.tv') {
+    if (p[0]?.toLowerCase() === 'directory') return { error: 'This is a Twitch directory. Paste a channel, recording or clip link.' };
     if (p[0] === 'videos' && /^\d+$/.test(p[1] || '')) return ok('twvod', p[1], 'Twitch video', `https://www.twitch.tv/videos/${p[1]}${q.get('t') ? '?t=' + secs(q.get('t')) : ''}`, { start: secs(q.get('t')) });
     if (p[1] === 'clip' && /^[\w-]+$/.test(p[2] || '')) return ok('twclip', p[2], p[0] + ' clip', 'https://clips.twitch.tv/' + p[2]);
     if (/^\w{2,25}$/.test(p[0] || '')) return ok('tw', p[0].toLowerCase(), p[0], 'https://www.twitch.tv/' + p[0]);
@@ -124,7 +125,7 @@ async function mount(t) {
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
-  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = t.goal = t.asked = null; t.seekOnly = false; t.aimed = t.cold = false; t.parked = t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
+  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = t.goal = t.asked = t.sought = null; t.over = false; t.staying = 0; t.seekOnly = false; t.aimed = t.cold = false; t.parked = t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
   const started = () => { if (!live()) return; if (!t.playing) { const pause = t.restorePaused; t.back = t.restorePaused = null; t.playing = true; sound(t); quality(t); if (pause) t.api?.pause(); } say(t, ''); paint(); };
   if (t.ask && !trusted.has(t.ask)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => {
@@ -200,11 +201,24 @@ async function mount(t) {
     try { await lib('https://player.twitch.tv/js/embed/v1.js'); }
     catch { if (live()) plain(frame('https://player.twitch.tv/?' + new URLSearchParams({ ...who, parent: HOST, muted: true, autoplay: true }))); return; }
     if (!live()) return;
-    const d = box(document.createElement('div')), from = t.back ?? t.start;
+    openTwitch(t.back ?? t.start);
+    function openTwitch(from) {
+    const d = box(document.createElement('div'));
     t.cold = t.kind === 'twvod' && !awake();
     const p = bare(() => new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(from ? { time: Math.floor(from) + 's' } : {}) }));
-    const T = Twitch.Player, on = (e, f) => p.addEventListener(e, () => live() && f());
-    const go = () => { t.want = true; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
+    const T = Twitch.Player, on = (e, f) => p.addEventListener(e, () => live() && !disposed && f());
+    const go = () => { t.want = true; t.staying = 0; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
+    let disposed = false;
+    // Twitch can undo a pause during startup.
+    const hold = () => {
+      const until = t.staying = Date.now() + 5000;
+      const again = () => {
+        if (!live() || t.staying !== until || Date.now() > until) return;
+        if (!p.isPaused()) { t.asked = Date.now(); t.hid = t.want = false; p.pause(); }
+        setTimeout(again, 200);
+      };
+      again();
+    };
     on(T.READY, () => {
       t.api = {
         mute: m => p.setMuted(m), muted: () => p.getMuted(), volume: v => p.setVolume(v / 100),
@@ -214,14 +228,25 @@ async function mount(t) {
           if (t.past) { t.past = null; p.setChannel(t.ref); go(); }
           else { p.pause(); setTimeout(() => live() && go(), 150); }
         },
-        ended: () => !!t.over, paused: () => t.past?.want != null ? !!t.past.stay : !t.hid && p.isPaused(), moving: () => t.past?.want == null && !p.isPaused(), time: () => p.getCurrentTime() || 0,
+        ended: () => !!t.over, paused: () => t.past?.want != null ? !!t.past.stay : !t.hid && p.isPaused(), moving: () => t.past?.want == null && !p.isPaused(),
+        // A paused recording keeps reporting the position from before a jump
+        time: () => {
+          const at = p.getCurrentTime() || 0;
+          if (t.sought && at === t.sought.from) return t.sought.to;
+          t.sought = null;  // a later visit to the old timestamp is genuine
+          return at;
+        },
         where() {
-          if (t.kind !== 'tw') return { start: 0, end: p.getDuration() || 0, pos: fine(t) };
+          if (t.kind !== 'tw') { const end = p.getDuration() || 0; return { start: 0, end, pos: t.over ? end : fine(t) }; }
           const end = t.cast ? (Date.now() + (guest() && net.skew || 0) - t.cast.t0) / 1000 : 0;
           return { start: 0, end, pos: t.past ? t.past.want ?? fine(t) : t.halt ? (t.halt.at - (t.cast?.t0 || 0)) / 1000 - t.halt.lag : end - (t.lag || 0) };
         },
         seek(x, stay) {
-          if (t.kind !== 'tw') { t.finishedBack = t.over = false; t.quiet = Date.now() + 5000; p.seek(x); if (!stay) go(); return; }
+          if (t.kind !== 'tw') {
+            t.finishedBack = t.over = false; t.quiet = Date.now() + 5000;
+            t.sought = stay ? { from: p.getCurrentTime() || 0, to: x } : null;
+            p.seek(x); if (!stay) go(); return;
+          }
           t.quiet = Date.now() + 5000; t.halt = null;
           // Still opening the recording: change where it starts instead of opening it again for every press
           if (t.past?.want != null && Date.now() - t.past.at < 8000) { Object.assign(t.past, { want: Math.max(0, x), stay: !!stay, off: 1 }); if (!stay) go(); return; }
@@ -256,9 +281,11 @@ async function mount(t) {
       t.before = t.low = null; t.hid = false; t.tries = t.asked = 0; t.ready = Date.now(); go();
     });
     on(T.PLAYING, () => {
-      if (t.playing) t.finishedBack = false;
-      t.hid = t.over = false; t.tries = 0;
+      const pause = t.restorePaused, staying = Date.now() < (t.staying || 0);
+      if (!staying) { t.over = false; if (t.playing) t.finishedBack = false; }
+      t.hid = false; t.tries = 0;
       started();
+      if (pause) hold();
       if (t.kind === 'tw') { t.isLive = true; if (token() && !guest()) recording(t).catch(() => {}); }
       if (t.past?.want != null) {
         const want = t.past.want, end = p.getDuration(), to = Math.max(0, Math.min(want, end - 8));
@@ -282,7 +309,40 @@ async function mount(t) {
     });
     on(T.ENDED, () => {
       t.over = true;
-      if (!t.past) { t.want = t.hid = false; return; }
+      if (!t.past) {
+        t.want = t.hid = false;
+        if (t.kind !== 'twvod') return;
+        t.finishedBack = true;
+        // Twitch can switch recordings even after a successful seek and pause.
+        // Retire the embed but keep a seekable end position for groups and guests.
+        const end = p.getDuration() || p.getCurrentTime() || 0;
+        disposed = true;
+        t.staying = 0;
+        d.remove();
+        const reopen = (x, stay = false) => {
+          if (!live() || t.api !== finished) return;
+          t.api = t.cur = t.sought = null;
+          t.playing = t.over = t.finishedBack = false;
+          t.restorePaused = !!stay;
+          t.back = x;
+          say(t, '');
+          openTwitch(x);
+        };
+        const finished = t.api = {
+          time: () => end, where: () => ({ start: 0, end, pos: end }),
+          moving: () => false, ended: () => true, paused: () => true,
+          pause() {}, mute() {}, muted: () => t.muted, volume() {},
+          play: () => reopen(0), seek: reopen
+        };
+        say(t, 'Recording finished.');
+        if (!guest()) {
+          const b = document.createElement('button');
+          b.type = 'button'; b.textContent = 'Replay'; b.onclick = () => toggle(t);
+          t.noteEl.append(' ', b);
+        }
+        clock(t); paint();
+        return;
+      }
       const at = p.getDuration();
       if (at - (t.past.from || 0) > 20) { t.past = { want: at, from: at, at: Date.now() }; t.quiet = Date.now() + 5000; p.setVideo('v' + t.cast.id, Math.floor(at)); go(); }
       else { toast(`${t.label} caught up with the recording. Back to live.`); goLive(t); }
@@ -290,6 +350,7 @@ async function mount(t) {
     on(T.PLAYBACK_BLOCKED, () => { t.playing = false; say(t, 'Twitch blocked autoplay. Press play.'); paint(); });
     on(T.OFFLINE, () => { if (!t.past) say(t, t.label + ' is offline.'); });
     on(T.ONLINE, () => say(t, ''));
+    }
   } else if (t.kind === 'twclip') plain(frame('https://clips.twitch.tv/embed?' + new URLSearchParams({ clip: t.ref, parent: HOST, autoplay: true, muted: true })));
   else if (t.kind === 'kick') plain(frame(`https://player.kick.com/${t.ref}?autoplay=true&muted=${t.muted || !awake()}`));
   else if (t.kind === 'frame') plain(frame(t.ref));
@@ -1879,6 +1940,7 @@ function lineHint() {
   $('lGo').textContent = 'Sync recordings';
 }
 function lineShow() {
+  if (tiles.length < 2) $('line').hidden = true;
   for (const t of picked) if (!tiles.includes(t)) picked.delete(t);
   if ($('line').hidden) { $('lList').replaceChildren(); return; }
   if (lineup) $('lHint').textContent = lineup.anchor ? 'Following ' + tileLabel(lineup.anchor) + '. Press + on the picture that shows the action late.' : 'Watch for something both show, like a kill or a goal. If one stream shows it late, press + on it.';
@@ -2551,7 +2613,7 @@ function ended(t) {
   return w.end > 0 && w.pos >= w.end - (t.parked ? 1.5 : .05) &&  // parked: put at its end by the group, and a reported length can be slightly off
      !t.api.moving?.();
 }
-const revive = (t, to, still) => { t.parked = false; if (t.nudge) pushed(t, t.nudge); t.hold = Date.now() + 2500; t.api.seek(to, still); if (still) t.api.pause(); };  // a jump starts an ended YouTube video
+const revive = (t, to, still) => { t.parked = false; if (t.nudge) pushed(t, t.nudge); t.hold = Date.now() + 2500; t.api.seek(to, still); if (still) t.api?.pause(); };  // a jump starts an ended YouTube video
 function pushed(t, n, a = t.api) { if (t.nudge !== n) return; t.nudge = null; if (t.api === a) try { a.rate(n.base); } catch {} }
 // `least`: gaps below this are left alone. `most`: gaps above this are jumped
 function steer(t, to, base = 1, least = .15, most = 4) {
@@ -3050,7 +3112,7 @@ setInterval(() => {
     const m = !!t.api.muted();
     if (!m) t.cold = false;
     // A Twitch recording that opened before the first click ignores being unmuted from here. Opened again, it has sound
-    else if (t.cold && !t.muted && !t.lined) { if (!t.api.paused()) { t.back = t.api.time(); mount(t); } continue; }
+    else if (t.cold && !t.muted && !t.lined) { if (!t.api.paused() && Date.now() > (t.quiet || 0)) { t.back = t.api.time(); mount(t); } continue; }
     if (m !== t.muted) { t.muted = m; t.auto = false; diff = true; }
   } catch {} }
   if (diff) paint();
