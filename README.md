@@ -167,6 +167,27 @@ The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion
 - Separate local file selections with identical metadata require confirmation when restored without their original file objects.
 - Divider drags process the latest pointer position once per frame and save the final position on release.
 
+### Version 2.6.34
+
+- Watch Together remembers when a YouTube video or Twitch recording reported its end before the host refreshed. Guests stay at the end while the host player waits just before it.
+- Resume All skips these completed recordings if other videos remain. If everything finished, Resume All restarts them. A normal pause near the end still resumes from that position.
+
+### Version 2.6.33
+
+- When the host refreshes the page, guests also keep their players for live streams. Before, every guest's live player was loaded again.
+- A site connected in its own window stays connected when the host refreshes.
+- A finished YouTube video stays at its end when the host refreshes, instead of starting over for everyone.
+
+### Version 2.6.32
+
+- In Firefox, a video file whose connection drops for a few seconds continues where it was. Before, it could start again from the beginning, and a lined-up group paused itself.
+- A lined-up group that is paused or resumed while one of its files reconnects stays that way when the file is back.
+- The Space key also works while the large video is reconnecting.
+
+- Refreshing as host keeps completed direct video files at the end. Resume All can still restart them once every player has finished.
+- Guests keep their existing players for videos restored with a saved position, including separate copies of the same link.
+- Shift+Space pauses or resumes all players after a toolbar click. Plain Space still activates the focused button.
+
 ### Version 2.6.30
 
 - When a live HLS playlist stops updating, the player waits for new segments instead of replaying the last few seconds. The freeze check still runs when new segments arrive.
