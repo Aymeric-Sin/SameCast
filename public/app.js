@@ -123,8 +123,8 @@ async function mount(t) {
   t.api?.stop?.(); t.api = null;
   clearTimeout(t.timer);
   const run = t.run = (t.run | 0) + 1, live = () => t.run === run;
-  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = t.goal = t.asked = null; t.seekOnly = false; t.aimed = false; t.parked = t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
-  const started = () => { if (!live()) return; if (!t.playing) { t.playing = true; sound(t); quality(t); } say(t, ''); paint(); };
+  t.seen = t.probe = 0; t.far = t.main = null; t.playing = false; t.boost = t.ears = false; t.range.max = 100; t.vol = Math.min(t.vol, booster ? 300 : 100); relearn(t); t.past = t.halt = t.cast = t.end = t.cur = t.zero = t.goal = t.asked = null; t.seekOnly = false; t.aimed = t.cold = false; t.parked = t.lined = false; t.hold = t.bias = t.fixes = 0; t.nudge = null; t.off = null; t.isLive = false; say(t, ''); t.fit.replaceChildren();
+  const started = () => { if (!live()) return; if (!t.playing) { const pause = t.restorePaused; t.back = t.restorePaused = null; t.playing = true; sound(t); quality(t); if (pause) t.api?.pause(); } say(t, ''); paint(); };
   if (t.ask && !trusted.has(t.ask)) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Show it'; b.onclick = () => {
       trust(t.ask);
@@ -139,7 +139,7 @@ async function mount(t) {
 
   if (t.kind.startsWith('yt')) {
     const a = new URLSearchParams({ enablejsapi: 1, autoplay: 1, mute: 1, playsinline: 1, rel: 0, origin: location.origin });
-    if (t.start) a.set('start', t.start);
+    if (t.back ?? t.start) a.set('start', Math.floor(t.back ?? t.start));
     if (t.kind === 'ytlist') { a.set('listType', 'playlist'); a.set('list', t.ref); }
     if (t.kind === 'ytlive') a.set('channel', t.ref);
     const path = { yt: t.ref, ytlist: 'videoseries', ytlive: 'live_stream' }[t.kind];
@@ -199,8 +199,9 @@ async function mount(t) {
     try { await lib('https://player.twitch.tv/js/embed/v1.js'); }
     catch { if (live()) plain(frame('https://player.twitch.tv/?' + new URLSearchParams({ ...who, parent: HOST, muted: true, autoplay: true }))); return; }
     if (!live()) return;
-    const d = box(document.createElement('div'));
-    const p = bare(() => new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(t.start ? { time: t.start + 's' } : {}) }));
+    const d = box(document.createElement('div')), from = t.back ?? t.start;
+    t.cold = t.kind === 'twvod' && !awake();
+    const p = bare(() => new Twitch.Player(d, { ...who, width: '100%', height: '100%', parent: [HOST], muted: true, autoplay: true, ...(from ? { time: Math.floor(from) + 's' } : {}) }));
     const T = Twitch.Player, on = (e, f) => p.addEventListener(e, () => live() && f());
     const go = () => { t.want = true; t.tries = 0; t.tried = Date.now(); p.play(); };  // retried by uncover()
     on(T.READY, () => {
@@ -335,11 +336,35 @@ async function mount(t) {
     Object.assign(v, { controls: true, muted: true, autoplay: true, playsInline: true });
     box(v);
     let hls, src;
-    const bad = () => { if (!live()) return; if (!guest() && t.from) { Object.assign(t, parse('window:' + t.from), { from: null }); name(t); mount(t); changed(); } else if (live()) { t.playing = false; if (own) say(t, 'Your browser cannot play this file. MP4 with H.264 video, WebM and MP3 work everywhere.'); else say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
+    const bad = () => { if (!live()) return; waiting = false; t.api.recovering = false; if (!guest() && t.from) { Object.assign(t, parse('window:' + t.from), { from: null }); name(t); mount(t); changed(); } else if (live()) { t.playing = false; if (own) say(t, 'Your browser cannot play this file. MP4 with H.264 video, WebM and MP3 work everywhere.'); else say(t, 'This file could not be played. Its server may not allow other sites.', t.url); paint(); } };
+    // What was playing works, so a network error is the connection and not the file
+    let had = false, tries = 0, waiting = false, rest = false, at = 0;
+    // A browser that loses the connection may pause the video or put it at 0 by itself, so these come from before
+    v.addEventListener('play', () => { rest = false; }); v.addEventListener('pause', () => { if (!v.error) rest = true; });
+    for (const e of ['timeupdate', 'seeking']) v.addEventListener(e, () => { if (!v.error && v.readyState) at = v.currentTime; });
+    const lost = () => {
+      if (!live() || waiting) return;
+      if (!had || tries >= (t.from ? 6 : 120)) return bad();  // an address found on a page may have run out
+      tries++; waiting = true;
+      if (!hls) {
+        if (t.playing) { t.back = at; t.restorePaused = rest; v.defaultPlaybackRate = v.playbackRate; }
+        t.api.recovering = true; t.playing = false; paint();
+      }
+      say(t, 'The connection to this file was lost. Trying again…', t.url);
+      setTimeout(() => {
+        if (!live() || !waiting) return;
+        waiting = false;
+        if (hls) return hls.startLoad();
+        // Some browsers keep playing buffered frames even after reporting the network error.
+        if (tries === 1 && v.currentTime > t.back) t.back = v.currentTime;
+        v.load();
+      }, 5000);
+    };
     v.onloadedmetadata = () => {
       if (!live()) return;
       t.el.classList.toggle('tune', !v.videoWidth);
       if (!Number.isFinite(v.duration)) return;
+      if (t.back) v.currentTime = t.back;
       Object.assign(t.api, {
         ended: () => v.ended, time: () => v.currentTime, moving: () => !v.paused && !v.seeking && v.readyState > 2, speed: () => v.playbackRate, rate: x => { if (v.playbackRate !== x) v.playbackRate = x; },
         where: () => ({ start: 0, end: v.duration, pos: v.currentTime }), seek(x, stay) { v.currentTime = Math.max(0, Math.min(x, v.duration - .1)); if (!stay) v.play().catch(() => {}); }
@@ -347,7 +372,8 @@ async function mount(t) {
     };
     t.api = {
       mute: m => { v.muted = m; }, muted: () => v.muted, volume: x => { v.volume = x / 100; },
-      paused: () => v.paused, pause: () => v.pause(), play: () => v.play().catch(() => {}),
+      // While a lost file loads again, pausing it would cancel its start. started() applies the pause instead
+      paused: () => v.paused, pause: () => { if (!t.api.recovering || v.error) v.pause(); }, play: () => v.play().catch(() => {}),
       live() { if (hls?.liveSyncPosition) v.currentTime = hls.liveSyncPosition; v.play().catch(() => {}); },
       stats() {
         const q = v.getVideoPlaybackQuality?.(), b = v.buffered;
@@ -355,15 +381,44 @@ async function mount(t) {
       },
       stop() { hls?.destroy(); v.onerror = null; v.removeAttribute('src'); v.load(); if (src) URL.revokeObjectURL(src); t.el.classList.remove('tune'); }
     };
-    v.onplaying = started; for (const e of ['play', 'pause', 'seeked']) v.addEventListener(e, () => { if (live() && t.playing) { clock(t); poke(); } });
+    v.onplaying = () => { if (!live()) return; had = true; if (!hls) { tries = 0; t.api.recovering = false; } started(); }; for (const e of ['play', 'pause', 'seeked']) v.addEventListener(e, () => { if (live() && t.playing) { clock(t); poke(); } });
     if (own) { v.onerror = bad; v.src = src = URL.createObjectURL(file); }
     else if (/\.m3u8$/i.test(new URL(t.ref).pathname) && window.MediaSource) {  // also where the browser says it can play these itself: that player fails on more broadcasts and cannot jump to live
       try { await lib('https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js', 'sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2'); } catch { if (!live()) return; if (!v.canPlayType('application/vnd.apple.mpegurl')) return bad(); v.onerror = bad; v.src = t.ref; return; }
       if (!live()) return;
       hls = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 30, backBufferLength: 30, enableWorker: true });
-      hls.on(Hls.Events.ERROR, (_, e) => e.fatal && bad());
+      hls.on(Hls.Events.ERROR, (_, e) => { if (e.frag) busy = false; if (e.fatal) (e.type === Hls.ErrorTypes.NETWORK_ERROR ? lost() : bad()); });
+      // An encoder that restarts begins its segment numbers and its clock again. The player then waits for
+      // moments that never come, often without any error, so the stream is opened again.
+      const lastSegment = new Map();
+      let still = 0, pos = 0, busy = false;
+      const reopen = () => {
+        lastSegment.clear(); still = 0; busy = false;
+        setTimeout(() => {
+          if (!live()) return;
+          v.autoplay = !v.paused;
+          hls.loadSource(t.ref);
+        }, 0);
+      };
+      hls.on(Hls.Events.FRAG_LOADING, () => { busy = true; });
+      hls.on(Hls.Events.LEVEL_LOADED, (_, { level, details }) => {
+        if (!live() || !details?.live) return;
+        const previous = lastSegment.get(level);
+        // Polls can repeat the same segment or alternate between two stale servers.
+        // Reopening those playlists only replays the last few seconds.
+        const advanced = previous == null || details.endSN > previous;
+        if (advanced) lastSegment.set(level, details.endSN);
+        // Two servers of one stream may be a few segments apart, so without a lost connection it takes more
+        if (details.endSN < previous - (tries ? 0 : 5)) return reopen();
+        // Standing still for ten seconds with nothing on its way, while the playlist goes on
+        if (!had || busy || v.paused || v.readyState > 2 || v.currentTime !== pos) { still = 0; pos = v.currentTime; }
+        else if (previous == null || !advanced) return;
+        else if (!still) still = Date.now();
+        else if (Date.now() - still >= 10000) reopen();
+      });
+      hls.on(Hls.Events.FRAG_LOADED, () => { busy = false; if (tries && live()) { tries = 0; say(t, ''); } });
       hls.loadSource(t.ref); hls.attachMedia(v);
-    } else { v.onerror = bad; v.src = t.ref; }
+    } else { v.onerror = () => v.error?.code === 3 ? bad() : lost(); v.src = t.ref; }
   }
 }
 
@@ -752,7 +807,7 @@ function span(t, from, to, at, text) {
 }
 setInterval(() => { if (!document.hidden) { tiles.forEach(clock); pauseLook(); } }, 1000);
 const pauseLook = (p = allPaused()) => icon($('bPause'), p ? 'play' : 'pause', (p ? 'Resume all' : 'Pause all') + ' (Shift+Space)');
-const allPaused = () => { const c = tiles.filter(t => t.playing && t.api?.paused); return c.length > 0 && c.every(t => { try { return t.api.paused() || ended(t); } catch { return false; } }); };
+const allPaused = () => { const c = tiles.filter(t => t.api?.recovering || t.playing && t.api?.paused); return c.length > 0 && c.every(t => { try { return t.api.recovering ? t.restorePaused : t.api.paused() || ended(t); } catch { return false; } }); };
 
 const here = () => location.origin + location.pathname;
 function twitchBox() {
@@ -1159,7 +1214,7 @@ function say(t, text, link, own) {
     }
   }
 }
-function add(text, restoring, localFile) {
+function add(text, restoring, localFile, place) {
   if (guest() && !restoring) {
     if (!speak(text)) return 0;
     if (localFile) {
@@ -1177,6 +1232,7 @@ function add(text, restoring, localFile) {
     if (info.error) { bad.push(info.error); continue; }
     if (tiles.length >= MAX) { bad.push(`${MAX} streams is the limit.`); break; }
     const t = make(info);
+    if (place) [t.back, t.restorePaused] = place;
     if (info.kind === 'local') t.localFile = localFile ? remember(t.ref, localFile) : chosen.get(t.ref);
     if (/^(other|file|embed)$/.test(info.kind)) { const h = new URL(info.kind === 'embed' ? info.ref : info.url).host; if (restoring) t.ask = h; else trust(h); }
     tiles.push(t); stage.append(t.el); n++;
@@ -1205,7 +1261,7 @@ function setFocus(t) {
 
 /* Replace a discovered player or open a page in its own window without replacing the tile. */
 function replacePlayer(t, info, label) {
-  Object.assign(t, { start: 0, file: null, from: null, ask: null, looked: true, room: null, card: null, cardKey: null, joined: '', moved: false, inside: '', seen: 0, want: false, hid: false, over: false, before: null, low: null }, info);
+  Object.assign(t, { start: 0, back: null, restorePaused: null, file: null, from: null, ask: null, looked: true, room: null, card: null, cardKey: null, joined: '', moved: false, inside: '', seen: 0, want: false, hid: false, over: false, before: null, low: null }, info);
   if (info.kind === 'file') t.from = t.page;
   if (['file', 'embed', 'other'].includes(info.kind)) t.ask = new URL(info.ref).host;
   if (t.kind.startsWith('tw')) t.el.querySelector('.strip b').after(t.noteEl); else t.el.append(t.noteEl);
@@ -2115,6 +2171,8 @@ function roomConnectionFailed(n) {
 // how: new session, crown = handed over, resume = host reloaded, take = previous host vanished
 async function host(code, name, log, how = 'new', since = {}, said, crew, rules) {
   if (!MY) await known;
+  // An unconfirmed takeover still belongs to the guest's current outage.
+  const recovery = how === 'take' && SET.rooms ? { retrySince: net?.retrySince ?? Date.now(), slow: net?.slow || 0 } : null;
   const n = begin('host', code, name, log), limit = { new: 20, crown: 20, resume: 6, take: 5 }[how];
   n.since = { ...since, [MY]: since[MY] || Date.now() };
   n.rules = rulesOf(rules);
@@ -2123,11 +2181,17 @@ async function host(code, name, log, how = 'new', since = {}, said, crew, rules)
   const start = () => {
     if (net !== n) return;
     const p = n.peer = SET.rooms ? new Link(code, 'host') : new Peer('samecast-' + code, PEER);
-    p.on('open', () => { if (net !== n) return; const first = !n.up; n.up = true; n.tries = 0; keepHost(n); if (first && said) { tell({ sys: 1, x: said }); toast('You are the host now.'); } people(); });
+    const resumeGuest = () => {
+      if (net !== n || n.peer !== p || n.up || p.destroyed) return;
+      join(code, name, n.log, true, n.since, crew, { ...recovery, rules: n.rules });
+    };
+    if (recovery && !n.up) n.joinDeadline = setTimeout(resumeGuest, 12000);
+    p.on('open', () => { if (net !== n) return; clearTimeout(n.joinDeadline); const first = !n.up; n.up = true; n.tries = 0; keepHost(n); if (first && said) { tell({ sys: 1, x: said }); toast('You are the host now.'); } people(); });
     p.on('connection', c => greet(n, c));
     p.on('disconnected', () => { if (net === n && !p.destroyed) n.retry = setTimeout(() => { if (net === n && !p.destroyed) p.reconnect(); }, AGAIN * 2); });
     p.on('error', e => {
       if (net !== n || e.type === 'peer-unavailable') return;
+      clearTimeout(n.joinDeadline);
       if (e.type === 'unavailable-id') {
         p.destroy(); clearTimeout(n.retry);
         if (++n.tries < (n.up ? 4 : limit)) n.retry = setTimeout(start, AGAIN);
@@ -2135,6 +2199,7 @@ async function host(code, name, log, how = 'new', since = {}, said, crew, rules)
         return;
       }
       if (n.up) return;
+      if (recovery) return resumeGuest();
       p.destroy(); clearTimeout(n.retry); n.retry = setTimeout(start, 4000);
       status('The session could not open yet. Trying again… If this stays, your network or an ad blocker may be stopping it.');
     });
@@ -2281,7 +2346,7 @@ function pass(id, leave) {
 }
 
 /* Guest side */
-async function join(code, name, log, again, since, crew) {
+async function join(code, name, log, again, since, crew, recovery) {
   if (!MY) await known;
   const n = begin('guest', code, name, log), who = await print(WHO + ' ' + code);
   if (net !== n) return;
@@ -2299,14 +2364,21 @@ async function join(code, name, log, again, since, crew) {
     if (net !== n || n.retry || n.gaveUp) return;
     n.up = false;
     const line = byStay(n.people), rank = n.people.length ? line.findIndex(p => p.id === MY) : 5;
-    if (!stalled && n.met && rank >= 0 && gone() > 9000 + rank * 9000) {
+    // A silent host may be noticed so late that everyone's turn has come. Whoever joined later first looks for a new host
+    const turn = !stalled && n.met && rank >= 0 && gone() > 9000 + rank * 9000, look = turn && rank && !n.looked;
+    if (look) n.looked = true;
+    else if (turn) {
       const old = n.people.find(p => p.h)?.n;
       host(code, name, n.log, 'take', n.people.length ? Object.fromEntries(line.map(p => [p.id, p.j])) : n.since, `${old || 'The host'} dropped out. ${name} is now the host.`, n.people, n.rules);
       return;
     }
-    if (gone() > 180000) { n.gaveUp = true; status('The host is gone. Leave the session, or keep watching on your own.'); return; }
-    status(n.reachedHost ? 'Connection to the host lost. Trying again…' : 'Connecting to the room… Trying again…');
-    n.retry = setTimeout(dial, 2000);
+    // Takeover order uses the last host message. Only count time spent reconnecting toward the timeout.
+    n.retrySince ??= Date.now();
+    // An outage or a sleep can last longer, so after that it looks every 30 seconds, 120 times at most.
+    const slow = !look && Date.now() - n.retrySince > 180000;
+    if (slow && (n.slow = (n.slow | 0) + 1) > 120) { n.gaveUp = true; status('The host is gone. Leave the session, or keep watching on your own.'); return; }
+    status(slow ? 'The host cannot be reached. Leave the session, or keep watching on your own. If the connection comes back, you join again.' : n.reachedHost ? 'Connection to the host lost. Trying again…' : 'Connecting to the room… Trying again…');
+    n.retry = setTimeout(dial, slow ? 30000 : 2000);
   };
   const dial = () => {
     if (net !== n) return;
@@ -2318,16 +2390,23 @@ async function join(code, name, log, again, since, crew) {
       if (old()) return;
       const c = n.conn = p.connect('samecast-' + code, { reliable: true, serialization: 'json' });
       c.on('open', () => { if (old() || !c.open) return; n.reachedHost = true; clearTimeout(n.joinDeadline); c.send({ k: 'hello', id: ME, b: who, name, again: !!(n.met || again) }); n.rtt = Infinity; for (let i = 0; i < 6; i++) setTimeout(() => ping(n), i * 150); });
-      c.on('data', m => { if (!old() && m && typeof m === 'object') { n.heard = n.lost = Date.now(); n.asked = 0; n.gaveUp = false; hear(n, m); } });
+      c.on('data', m => { if (!old() && m && typeof m === 'object') { n.heard = n.lost = Date.now(); n.retrySince = null; n.asked = n.slow = 0; n.gaveUp = n.looked = false; hear(n, m); } });
       c.on('close', () => { if (!old()) retry(); });
     });
     p.on('error', e => {
       if (old()) return;
       if ((e?.type === 'room-empty' || e?.type === 'peer-unavailable') && !n.reachedHost) return roomUnavailable(n);
-      retry();
+      // A failed connection to the room service tells us nothing about the host.
+      retry(SET.rooms && e?.type === 'network');
     });
   };
-  n.redial = retry; dial();
+  n.redial = retry;
+  if (recovery) {
+    n.rules = recovery.rules;
+    n.retrySince = recovery.retrySince;
+    n.slow = recovery.slow;
+    retry(true);
+  } else dial();
 }
 const ping = n => { try { if (net === n && n.conn?.open) n.conn.send({ k: 'ping', t: performance.now() }); } catch {} };
 function hear(n, m) {
@@ -2635,7 +2714,26 @@ function resumeHost() {
   let v = null; try { v = JSON.parse(sessionStorage.getItem('mv.host')); } catch {}
   if (/^[a-z0-9]{12}$/.test(v?.code)) host(v.code, v.name, notes(v.log), 'resume', v.since, null, null, v.rules);
 }
-addEventListener('pagehide', () => { const p = net?.peer; clearInterval(net?.beatTimer); clearInterval(net?.fineTimer); net = null; try { p?.destroy(); } catch {} });  // net first, or closing connections announces guests as leaving
+// Where the host's videos are when the page is refreshed. Without it everyone would be taken back to the start
+const spot = t => {
+  if (!/^(yt|twvod|file|local)$/.test(t.kind) || t.isLive) return null;
+  const s = whereIs(t);
+  if (!s) return t.back != null ? [t.back, !!t.restorePaused] : null;
+  if (s.m !== 'at' || !Number.isFinite(s.pos) || s.pos < 0 || (s.d > 0 && s.pos >= s.d)) return null;
+  return [s.pos, !!s.p];
+};
+const places = h => {
+  try {
+    const v = JSON.parse(sessionStorage.getItem('mv.host'));
+    if (v?.page === h && Array.isArray(v.at)) return v.at.map(x =>
+      Array.isArray(x) && Number.isFinite(x[0]) && x[0] >= 0 ? [x[0], !!x[1]] : null);
+  } catch {}
+  return [];
+};
+addEventListener('pagehide', () => {
+  try { const v = JSON.parse(sessionStorage.getItem('mv.host')); if (v && net?.role === 'host') keep({ ...v, page: location.hash, at: tiles.map(spot) }); } catch {}
+  const p = net?.peer; clearInterval(net?.beatTimer); clearInterval(net?.fineTimer); net = null; try { p?.destroy(); } catch {}  // net first, or closing connections announces guests as leaving
+});
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 /* Who's live */
@@ -2739,7 +2837,7 @@ function groups(list) {
   for (const s of list.split(/\||%7C/i)) { if (!s) more = true; else { if (more && out.length) out[out.length - 1].push(s); else out.push([s]); more = false; } }
   return out;
 }
-function load(h, localFiles = []) {
+function load(h, localFiles = [], at = []) {
   const m = /^#s=([^&]*)(?:&f=(\d+))?/.exec(h);
   if (!m) return;
   for (const t of tiles.splice(0)) { t.run++; clearTimeout(t.timer); t.api?.stop?.(); t.el.remove(); }
@@ -2749,7 +2847,7 @@ function load(h, localFiles = []) {
     try {
       // Old grouped links remain usable: open just the saved selection.
       const choice = Math.max(0, Math.min(group.length - 1, (+choices[i] || 1) - 1));
-      add(decodeURIComponent(group[choice]).replace(/[\s,]/g, encodeURIComponent), true, localFiles[i]);
+      add(decodeURIComponent(group[choice]).replace(/[\s,]/g, encodeURIComponent), true, localFiles[i], at[i]);
     } catch {}
   }
   if (m[2] && tiles.length > 1) focus = tiles[m[2] - 1] || null;
@@ -2776,9 +2874,14 @@ const act = {
       if (t.muted !== m) setMuted(t, m);
     }
   },
-  pause: () => { const p = !allPaused(), players = tiles.filter(t => t.playing && t.api?.paused), done = players.filter(ended), all = done.length === players.length;
+  pause: () => { const p = !allPaused(), players = tiles.filter(t => t.api?.recovering || t.playing && t.api?.paused), done = players.filter(t => !t.api.recovering && ended(t)), all = done.length === players.length;
     let groupHandled = false;
     for (const t of players) {
+      if (t.api.recovering) {
+        t.restorePaused = p;
+        if (p) t.api.pause();
+        continue;
+      }
       if (!all && done.includes(t)) continue;
       if (t.lined && t.playing && t.api?.pause) {
         if (groupHandled) continue;
@@ -2904,7 +3007,13 @@ setInterval(() => {
   if (silent) { if (awake()) wake(); else if (!hinted && tiles.some(t => t.playing && !t.muted)) { hinted = true; toast('Click anywhere to turn the sound on.'); } return; }
   let diff = false;
   // A player takes a moment to report a change asked from here. Read back too early, its old state would undo the change
-  for (const t of tiles) if (t.api && t.playing && Date.now() - (t.told || 0) > 1500) { try { const m = !!t.api.muted(); if (m !== t.muted) { t.muted = m; t.auto = false; diff = true; } } catch {} }
+  for (const t of tiles) if (t.api && t.playing && Date.now() - (t.told || 0) > 1500) { try {
+    const m = !!t.api.muted();
+    if (!m) t.cold = false;
+    // A Twitch recording that opened before the first click ignores being unmuted from here. Opened again, it has sound
+    else if (t.cold && !t.muted && !t.lined) { if (!t.api.paused()) { t.back = t.api.time(); mount(t); } continue; }
+    if (m !== t.muted) { t.muted = m; t.auto = false; diff = true; }
+  } catch {} }
   if (diff) paint();
   tiles.forEach(t => chase(t));
   if (opt.stats) stats();
@@ -2920,5 +3029,5 @@ setInterval(() => {
   const before = backFromTwitch();
   twitchBox();
   if (token() || (watch().some(c => c.p === 'yt') && ytKey())) who(true);
-  if (!joining()) { load(before ?? location.hash); resumeHost(); }
+  if (!joining()) { load(before ?? location.hash, [], places(before ?? location.hash)); resumeHost(); }
 }
