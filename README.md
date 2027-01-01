@@ -167,6 +167,59 @@ The rooms Worker is unchanged from 2.5.1 and 2.5.2. Reload the updated companion
 - Separate local file selections with identical metadata require confirmation when restored without their original file objects.
 - Divider drags process the latest pointer position once per frame and save the final position on release.
 
+### Version 2.6.30
+
+- When a live HLS playlist stops updating, the player waits for new segments instead of replaying the last few seconds. The freeze check still runs when new segments arrive.
+
+### Version 2.6.29
+
+- A live m3u8 stream goes on when the streamer's encoder restarts. Before, it froze for good unless the page had also lost its connection. A live stream that stands still for ten seconds while its playlist goes on is now opened again.
+- Pause all while a lost file is being loaded again no longer leaves it stuck, and Resume all starts it.
+
+### Version 2.6.28
+
+- Pause all and Resume all also apply to files reconnecting after a network error.
+- If the browser keeps playing buffered frames after an error, a file resumes from the last position before reloading.
+- A live HLS stream can recover when the same quality level restarts with earlier segment numbers during an outage.
+
+### Version 2.6.27
+
+- Direct videos and m3u8 streams go on by themselves after a lost connection. Before, a live m3u8 stopped for good after a few seconds without a connection, and a plain file after about half a minute. The page now tries again every 5 seconds, 120 times at most, and keeps the position, the speed and a pause. A file that never played still fails at once.
+
+### Version 2.6.26
+
+- Guests who cannot connect to the room service stay on the limited retry schedule. A connection failure alone no longer triggers a host takeover.
+- If the room service never confirms a takeover, the guest resumes reconnecting after 12 seconds with the previous approval settings and retry count.
+
+### Version 2.6.25
+
+- A guest whose connection is out for more than three minutes joins again when it comes back. Before, the page stopped trying for good, also after a sleep when the network was not up yet. After three minutes it now looks every 30 seconds, 120 times at most.
+
+From 2.6.20 only public/app.js changes at runtime. The rooms Worker and the companion are unchanged.
+
+### Version 2.6.24
+
+- The three-minute reconnect timer starts with the first retry. After a long sleep, guests can retry a stalled connection, including people waiting for approval and later arrivals in a large room.
+
+### Version 2.6.23
+
+- A guest whose computer slept for more than three minutes reconnects to the session again. Since 2.6.21 everyone but the first guest gave up without trying.
+
+From 2.6.20 only public/app.js changes at runtime. The rooms Worker and the companion are unchanged.
+
+### Version 2.6.22
+
+- Refreshing a hosted session preserves a pause at zero and the playback position in the last two seconds of an unfinished recording.
+- Reloading a player after a sync correction no longer pauses it unexpectedly.
+
+### Version 2.6.21
+
+- When the host refreshes the page during a session, recorded videos open where they were and a pause stays a pause. Before, everyone was taken back to the start.
+- When the host's connection goes silent, the guest who joined first takes over. Before, the loss was noticed so late that a later guest could be faster.
+- A Twitch recording that is already there when the page opens now has sound after the first click. Twitch ignores an unmute from the page in that case, so the player is opened once more at the same position.
+
+From 2.6.20 only public/app.js changes at runtime. The rooms Worker and the companion are unchanged.
+
 ### Version 2.6.20
 
 - Watch Together keeps admitted guests eligible when a shared outage closes both sockets before the guest disconnect is processed.
